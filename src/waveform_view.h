@@ -15,4 +15,22 @@ void waveform_view_set_display(
     GtkWidget *widget,
     const waveform_display_t *display);
 
+typedef void (*waveform_position_callback_t)(
+    double position_div,
+    void *user_data);
+
+void waveform_view_set_position_callback(
+    GtkWidget *widget,
+    waveform_position_callback_t callback,
+    void *user_data);
+
+typedef void (*waveform_vertical_callback_t)(
+    unsigned channel,
+    double position_div,
+    void *user_data);
+
+void waveform_view_set_vertical_callback(
+    GtkWidget *widget,
+    waveform_vertical_callback_t callback,
+    void *user_data);
 #endif

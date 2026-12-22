@@ -20,6 +20,7 @@ add_executable(hantek-gui
     src/main.c
     src/controller.c
     src/channel_controls.c
+    src/timebase_controls.c
     src/waveform_view.c
     src/waveform_data.c
     src/waveform_simulator.c

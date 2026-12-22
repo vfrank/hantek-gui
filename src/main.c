@@ -5,11 +5,42 @@
 #include "waveform_simulator.h"
 #include "controller.h"
 #include "channel_controls.h"
-
+#include "timebase_controls.h"
 
 static void destroy_controller(gpointer data)
 {
     controller_destroy(data);
+}
+
+static void install_css(void)
+{
+    static const char css[] =
+        ".range-value {"
+        "    font-size: 18px;"
+        "    font-weight: bold;"
+        "}";
+
+    GtkCssProvider *provider =
+        gtk_css_provider_new();
+
+#if GTK_CHECK_VERSION(4, 12, 0)
+
+    gtk_css_provider_load_from_string(
+        provider, css);
+
+#else
+
+    gtk_css_provider_load_from_data(
+        provider, css, -1);
+
+#endif
+
+    gtk_style_context_add_provider_for_display(
+        gdk_display_get_default(),
+        GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+    g_object_unref(provider);
 }
 
 static void on_controls_toggled(
@@ -65,6 +96,10 @@ static void on_activate(
         GTK_WINDOW(window),
         1024,
         600);
+
+    /* Apply CSS. */
+
+    install_css();
 
     /* Application header bar. */
 
@@ -168,6 +203,16 @@ static void on_activate(
     gtk_scrolled_window_set_child(
         GTK_SCROLLED_WINDOW(scroll),
         controls);
+
+    /* Create horizontal controls. */
+
+    GtkWidget *horizontal =
+       timebase_controls_new(controller);
+
+    if (horizontal)
+       gtk_box_append(
+             GTK_BOX(controls),
+             horizontal);
 
     /* Create all four channel panels. */
 

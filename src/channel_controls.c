@@ -6,11 +6,10 @@
 
 typedef struct {
     controller_t *controller;
-
     unsigned channel;
 
-    GtkWidget *position_scale;
     GtkWidget *expander;
+    GtkWidget *value_label;
 
 } channel_controls_state_t;
 
@@ -117,45 +116,27 @@ static void on_expanded_changed(
 }
 
 static void on_vdiv_changed(
-    GObject *object,
-    GParamSpec *pspec,
-    gpointer user_data)
-{
-    (void)pspec;
-
-    channel_controls_state_t *state =
-        user_data;
-
-    guint index =
-        gtk_drop_down_get_selected(
-            GTK_DROP_DOWN(object));
-
-    if (index >= VDIV_COUNT)
-        return;
-
-    controller_set_channel_scale(
-        state->controller,
-        state->channel,
-        vdiv_values[index]);
-}
-
-
-static void on_position_changed(
     GtkRange *range,
     gpointer user_data)
 {
     channel_controls_state_t *state =
         user_data;
 
-    double position =
-        gtk_range_get_value(range);
+    unsigned index =
+        (unsigned)gtk_range_get_value(range);
 
-    controller_set_channel_position(
+    if (index >= VDIV_COUNT)
+        return;
+
+    gtk_label_set_text(
+        GTK_LABEL(state->value_label),
+        vdiv_labels[index]);
+
+    controller_set_channel_scale(
         state->controller,
         state->channel,
-        position);
+        vdiv_values[index]);
 }
-
 
 static void on_zero_clicked(
     GtkButton *button,
@@ -166,11 +147,11 @@ static void on_zero_clicked(
     channel_controls_state_t *state =
         user_data;
 
-    gtk_range_set_value(
-        GTK_RANGE(state->position_scale),
+    controller_set_channel_position(
+        state->controller,
+        state->channel,
         0.0);
 }
-
 
 GtkWidget *channel_controls_new(
     controller_t *controller,
@@ -288,49 +269,50 @@ GtkWidget *channel_controls_new(
     gtk_expander_set_child(
         GTK_EXPANDER(expander), box);
 
-    /* Volts per division selector. */
+    /* Initial vertical range index. */
+
+    unsigned index =
+       find_vdiv_index(cfg->volts_per_div);
+
+    /* Fixed value label. */
+
+    GtkWidget *label_value =
+       gtk_label_new(vdiv_labels[index]);
+
+    gtk_widget_set_halign(
+          label_value, GTK_ALIGN_CENTER);
+
+    gtk_widget_add_css_class(
+          label_value, "range-value");
+
+    state->value_label = label_value;
+
+    gtk_box_append(GTK_BOX(box), label_value);
+
+    /* Volts per division slider. */
 
     GtkWidget *vdiv =
-        gtk_drop_down_new_from_strings(
-            vdiv_labels);
-
-    gtk_drop_down_set_selected(
-        GTK_DROP_DOWN(vdiv),
-        find_vdiv_index(cfg->volts_per_div));
-
-    gtk_box_append(GTK_BOX(box), vdiv);
-
-    /* Vertical position slider. */
-
-    GtkWidget *position =
-        gtk_scale_new_with_range(
-            GTK_ORIENTATION_HORIZONTAL,
-            -4.0,
-            4.0,
-            0.1);
+       gtk_scale_new_with_range(
+             GTK_ORIENTATION_HORIZONTAL,
+             0,
+             VDIV_COUNT - 1,
+             1);
 
     gtk_scale_set_digits(
-        GTK_SCALE(position), 1);
+          GTK_SCALE(vdiv), 0);
 
     gtk_scale_set_draw_value(
-        GTK_SCALE(position), TRUE);
-
-    gtk_scale_set_value_pos(
-        GTK_SCALE(position), GTK_POS_RIGHT);
+          GTK_SCALE(vdiv), FALSE);
 
     gtk_range_set_value(
-        GTK_RANGE(position),
-        cfg->zero_position_div);
+          GTK_RANGE(vdiv), index);
 
-    gtk_scale_add_mark(
-        GTK_SCALE(position),
-        0.0,
-        GTK_POS_BOTTOM,
-        NULL);
+    gtk_widget_set_hexpand(vdiv, TRUE);
 
-    state->position_scale = position;
+    gtk_widget_set_tooltip_text(
+          vdiv, "Volts per division");
 
-    gtk_box_append(GTK_BOX(box), position);
+    gtk_box_append(GTK_BOX(box), vdiv);
 
     /* Zero position button. */
 
@@ -361,10 +343,10 @@ GtkWidget *channel_controls_new(
         state);
 
     g_signal_connect(
-        position,
-        "value-changed",
-        G_CALLBACK(on_position_changed),
-        state);
+          vdiv,
+          "value-changed",
+          G_CALLBACK(on_vdiv_changed),
+          state);
 
     g_signal_connect(
         zero,

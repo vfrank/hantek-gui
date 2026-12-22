@@ -5,6 +5,11 @@
 #define HORIZONTAL_DIVISIONS 10
 #define VERTICAL_DIVISIONS    8
 
+#define CHANNEL_HIT_WIDTH  16.0
+#define CHANNEL_HIT_HEIGHT 10.0
+#define TRIGGER_HIT_WIDTH 12.0
+#define TRIGGER_HIT_HEIGHT 16.0
+
 #define DISPLAY_MARGIN 12.0
 
 typedef struct {
@@ -14,9 +19,30 @@ typedef struct {
     double height;
 } plot_area_t;
 
+typedef enum {
+    DRAG_NONE = 0,
+    DRAG_TRIGGER,
+    DRAG_CHANNEL
+
+} waveform_drag_type_t;
+
 typedef struct {
     waveform_data_t data;
     waveform_display_t display;
+
+    waveform_position_callback_t position_callback;
+    void *position_callback_data;
+
+    waveform_vertical_callback_t vertical_callback;
+    void *vertical_callback_data;
+
+    waveform_drag_type_t drag_type;
+
+    unsigned drag_channel;
+
+    double drag_start_position;
+    double drag_plot_width;
+    double drag_plot_height;
 
 } waveform_view_state_t;
 
@@ -38,6 +64,343 @@ static waveform_view_state_t *get_state(
     return g_object_get_data(
         G_OBJECT(widget),
         "waveform-view-state");
+}
+
+static bool trigger_hit_test(
+    GtkWidget *widget,
+    waveform_view_state_t *state,
+    double x,
+    double y)
+{
+    if (!state->data.triggered)
+        return false;
+
+    double width =
+        gtk_widget_get_width(widget)
+        - 2.0 * DISPLAY_MARGIN;
+
+    if (width <= 0.0)
+        return false;
+
+    double trigger_x =
+        DISPLAY_MARGIN +
+        state->display.horizontal_position_div *
+        width / HORIZONTAL_DIVISIONS;
+
+    return
+        fabs(x - trigger_x) <= TRIGGER_HIT_WIDTH &&
+        fabs(y - DISPLAY_MARGIN) <= TRIGGER_HIT_HEIGHT;
+}
+
+static int channel_hit_test(
+    GtkWidget *widget,
+    waveform_view_state_t *state,
+    double x,
+    double y)
+{
+    double height =
+        gtk_widget_get_height(widget)
+        - 2.0 * DISPLAY_MARGIN;
+
+    if (height <= 0.0)
+        return -1;
+
+    if (fabs(x - DISPLAY_MARGIN) >
+        CHANNEL_HIT_WIDTH)
+        return -1;
+
+    double center_y =
+        DISPLAY_MARGIN + height / 2.0;
+
+    double div_height =
+        height / VERTICAL_DIVISIONS;
+
+    int best_channel = -1;
+
+    double best_distance =
+        CHANNEL_HIT_HEIGHT;
+
+    for (unsigned ch = 0;
+         ch < WAVEFORM_MAX_CHANNELS;
+         ch++) {
+
+        if (!state->display.channels[ch].visible ||
+            !state->data.channels[ch].valid)
+            continue;
+
+        double marker_y =
+            center_y -
+            state->display.channels[ch].zero_position_div *
+            div_height;
+
+        if (marker_y < DISPLAY_MARGIN ||
+            marker_y > DISPLAY_MARGIN + height)
+            continue;
+
+        double distance =
+            fabs(y - marker_y);
+
+        if (distance <= best_distance) {
+
+            best_distance = distance;
+            best_channel = (int)ch;
+        }
+    }
+
+    return best_channel;
+}
+
+
+static void on_drag_begin(
+    GtkGestureDrag *gesture,
+    double start_x,
+    double start_y,
+    gpointer user_data)
+{
+    waveform_view_state_t *state =
+        user_data;
+
+    GtkWidget *widget =
+        gtk_event_controller_get_widget(
+            GTK_EVENT_CONTROLLER(gesture));
+
+    state->drag_type = DRAG_NONE;
+
+    state->drag_plot_width =
+        gtk_widget_get_width(widget)
+        - 2.0 * DISPLAY_MARGIN;
+
+    state->drag_plot_height =
+        gtk_widget_get_height(widget)
+        - 2.0 * DISPLAY_MARGIN;
+
+    if (state->drag_plot_width <= 0.0 ||
+        state->drag_plot_height <= 0.0)
+        goto denied;
+
+    /* Check horizontal trigger marker. */
+
+    if (trigger_hit_test(
+            widget, state, start_x, start_y)) {
+
+        state->drag_type = DRAG_TRIGGER;
+
+        state->drag_start_position =
+            state->display.horizontal_position_div;
+
+        gtk_widget_set_cursor_from_name(
+            widget, "ew-resize");
+
+        goto claimed;
+    }
+
+    /* Check vertical channel markers. */
+
+    int channel =
+        channel_hit_test(
+            widget, state, start_x, start_y);
+
+    if (channel >= 0) {
+
+        state->drag_type = DRAG_CHANNEL;
+
+        state->drag_channel =
+            (unsigned)channel;
+
+        state->drag_start_position =
+            state->display.channels[channel]
+                .zero_position_div;
+
+        gtk_widget_set_cursor_from_name(
+            widget, "ns-resize");
+
+        goto claimed;
+    }
+
+denied:
+
+    gtk_gesture_set_state(
+        GTK_GESTURE(gesture),
+        GTK_EVENT_SEQUENCE_DENIED);
+
+    return;
+
+claimed:
+
+    gtk_gesture_set_state(
+        GTK_GESTURE(gesture),
+        GTK_EVENT_SEQUENCE_CLAIMED);
+}
+
+static void on_drag_update(
+    GtkGestureDrag *gesture,
+    double offset_x,
+    double offset_y,
+    gpointer user_data)
+{
+    (void)gesture;
+
+    waveform_view_state_t *state =
+        user_data;
+
+    switch (state->drag_type) {
+
+    case DRAG_TRIGGER: {
+
+        double delta_div =
+            offset_x * HORIZONTAL_DIVISIONS /
+            state->drag_plot_width;
+
+        double position =
+            state->drag_start_position +
+            delta_div;
+
+        position = CLAMP(
+            position,
+            0.0,
+            (double)HORIZONTAL_DIVISIONS);
+
+        if (state->position_callback) {
+
+            state->position_callback(
+                position,
+                state->position_callback_data);
+        }
+
+        break;
+    }
+
+    case DRAG_CHANNEL: {
+
+        double delta_div =
+            -offset_y * VERTICAL_DIVISIONS /
+            state->drag_plot_height;
+
+        double position =
+            state->drag_start_position +
+            delta_div;
+
+        position = CLAMP(
+            position,
+            -VERTICAL_DIVISIONS / 2.0,
+             VERTICAL_DIVISIONS / 2.0);
+
+        if (state->vertical_callback) {
+
+            state->vertical_callback(
+                state->drag_channel,
+                position,
+                state->vertical_callback_data);
+        }
+
+        break;
+    }
+
+    case DRAG_NONE:
+        break;
+    }
+}
+
+static void on_drag_end(
+    GtkGestureDrag *gesture,
+    double offset_x,
+    double offset_y,
+    gpointer user_data)
+{
+    waveform_view_state_t *state =
+        user_data;
+
+    on_drag_update(
+        gesture,
+        offset_x,
+        offset_y,
+        user_data);
+
+    state->drag_type = DRAG_NONE;
+
+    GtkWidget *widget =
+        gtk_event_controller_get_widget(
+            GTK_EVENT_CONTROLLER(gesture));
+
+    gtk_widget_set_cursor_from_name(
+        widget, NULL);
+}
+
+static void on_pointer_motion(
+    GtkEventControllerMotion *motion,
+    double x,
+    double y,
+    gpointer user_data)
+{
+    waveform_view_state_t *state =
+        user_data;
+
+    GtkWidget *widget =
+        gtk_event_controller_get_widget(
+            GTK_EVENT_CONTROLLER(motion));
+
+    const char *cursor = NULL;
+
+    if (state->drag_type == DRAG_TRIGGER) {
+
+        cursor = "ew-resize";
+
+    } else if (state->drag_type == DRAG_CHANNEL) {
+
+        cursor = "ns-resize";
+
+    } else if (trigger_hit_test(
+                   widget, state, x, y)) {
+
+        cursor = "ew-resize";
+
+    } else if (channel_hit_test(
+                   widget, state, x, y) >= 0) {
+
+        cursor = "ns-resize";
+    }
+
+    gtk_widget_set_cursor_from_name(
+        widget, cursor);
+}
+
+
+static void on_pointer_leave(
+    GtkEventControllerMotion *motion,
+    gpointer user_data)
+{
+    waveform_view_state_t *state =
+        user_data;
+
+    if (state->drag_type != DRAG_NONE)
+        return;
+
+    GtkWidget *widget =
+        gtk_event_controller_get_widget(
+            GTK_EVENT_CONTROLLER(motion));
+
+    gtk_widget_set_cursor_from_name(
+        widget, NULL);
+}
+
+static void on_drag_cancel(
+    GtkGesture *gesture,
+    GdkEventSequence *sequence,
+    gpointer user_data)
+{
+    (void)sequence;
+
+    waveform_view_state_t *state =
+        user_data;
+
+    state->drag_type = DRAG_NONE;
+
+    GtkWidget *widget =
+        gtk_event_controller_get_widget(
+            GTK_EVENT_CONTROLLER(gesture));
+
+    gtk_widget_set_cursor_from_name(
+        widget, NULL);
 }
 
 static void draw_graticule(
@@ -399,6 +762,64 @@ GtkWidget *waveform_view_new(void)
         state,
         NULL);
 
+    /* Trigger marker dragging. */
+
+    GtkGesture *drag =
+       gtk_gesture_drag_new();
+
+    gtk_gesture_single_set_button(
+          GTK_GESTURE_SINGLE(drag),
+          GDK_BUTTON_PRIMARY);
+
+    g_signal_connect(
+          drag,
+          "drag-begin",
+          G_CALLBACK(on_drag_begin),
+          state);
+
+    g_signal_connect(
+          drag,
+          "drag-update",
+          G_CALLBACK(on_drag_update),
+          state);
+
+    g_signal_connect(
+          drag,
+          "drag-end",
+          G_CALLBACK(on_drag_end),
+          state);
+
+    gtk_widget_add_controller(
+          widget,
+          GTK_EVENT_CONTROLLER(drag));
+
+    /* Mouse cursor management. */
+
+    GtkEventController *motion =
+       gtk_event_controller_motion_new();
+
+    g_signal_connect(
+          motion,
+          "motion",
+          G_CALLBACK(on_pointer_motion),
+          state);
+
+    g_signal_connect(
+          motion,
+          "leave",
+          G_CALLBACK(on_pointer_leave),
+          state);
+
+    g_signal_connect(
+          drag,
+          "cancel",
+          G_CALLBACK(on_drag_cancel),
+          state);
+
+    gtk_widget_add_controller(
+          widget,
+          motion);
+
     return widget;
 }
 
@@ -432,3 +853,36 @@ void waveform_view_set_display(
     gtk_widget_queue_draw(widget);
 }
 
+void waveform_view_set_position_callback(
+    GtkWidget *widget,
+    waveform_position_callback_t callback,
+    void *user_data)
+{
+    waveform_view_state_t *state =
+        g_object_get_data(
+            G_OBJECT(widget),
+            "waveform-view-state");
+
+    if (!state)
+        return;
+
+    state->position_callback = callback;
+    state->position_callback_data = user_data;
+}
+
+void waveform_view_set_vertical_callback(
+    GtkWidget *widget,
+    waveform_vertical_callback_t callback,
+    void *user_data)
+{
+    waveform_view_state_t *state =
+        g_object_get_data(
+            G_OBJECT(widget),
+            "waveform-view-state");
+
+    if (!state)
+        return;
+
+    state->vertical_callback = callback;
+    state->vertical_callback_data = user_data;
+}

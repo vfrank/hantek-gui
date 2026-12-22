@@ -20,6 +20,31 @@ static void update_display(
         &controller->display);
 }
 
+static void on_waveform_position_changed(
+    double position_div,
+    void *user_data)
+{
+    controller_t *controller =
+        user_data;
+
+    controller_set_horizontal_position(
+        controller,
+        position_div);
+}
+
+static void on_waveform_vertical_changed(
+    unsigned channel,
+    double position_div,
+    void *user_data)
+{
+    controller_t *controller =
+        user_data;
+
+    controller_set_channel_position(
+        controller,
+        channel,
+        position_div);
+}
 
 controller_t *controller_create(
     GtkWidget *waveform)
@@ -30,7 +55,8 @@ controller_t *controller_create(
     controller_t *controller =
         g_new0(controller_t, 1);
 
-    controller->waveform = waveform;
+    controller->waveform =
+       g_object_ref(waveform);
 
     waveform_display_init(
         &controller->display);
@@ -61,6 +87,16 @@ controller_t *controller_create(
 
     update_display(controller);
 
+    waveform_view_set_vertical_callback(
+          waveform,
+          on_waveform_vertical_changed,
+          controller);
+
+    waveform_view_set_position_callback(
+          waveform,
+          on_waveform_position_changed,
+          controller);
+
     return controller;
 }
 
@@ -79,6 +115,21 @@ bool controller_get_display(
 void controller_destroy(
     controller_t *controller)
 {
+    if (!controller)
+        return;
+
+    waveform_view_set_position_callback(
+        controller->waveform,
+        NULL,
+        NULL);
+
+    waveform_view_set_vertical_callback(
+        controller->waveform,
+        NULL,
+        NULL);
+
+    g_object_unref(controller->waveform);
+
     g_free(controller);
 }
 
