@@ -40,4 +40,13 @@ void controller_set_horizontal_position(
 bool controller_get_display(
     const controller_t *controller,
     waveform_display_t *display);
+
+void controller_run(
+    controller_t *controller);
+
+void controller_stop(
+    controller_t *controller);
+
+void controller_single(
+    controller_t *controller);
 #endif

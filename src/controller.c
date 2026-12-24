@@ -1,14 +1,32 @@
 #include "controller.h"
 #include "waveform_view.h"
 #include "waveform_data.h"
-#include "waveform_simulator.h"
+#include "waveform_mailbox.h"
+#include "acquisition_worker.h"
+#include "acquisition_config.h"
+#include "source_simulator.h"
 
 #include <math.h>
 
 struct controller {
+
     GtkWidget *waveform;
 
     waveform_display_t display;
+
+    waveform_mailbox_t mailbox;
+
+    acquisition_worker_t *worker;
+
+    waveform_data_t receive_frame;
+
+    acquisition_config_t acquisition_config;
+
+    uint64_t last_sequence;
+
+    source_simulator_t simulator;
+
+    guint refresh_timer_id;
 };
 
 
@@ -46,6 +64,63 @@ static void on_waveform_vertical_changed(
         position_div);
 }
 
+static gboolean on_refresh_timer(
+    gpointer user_data)
+{
+    controller_t *controller =
+        user_data;
+
+    if (waveform_mailbox_read_latest(
+            &controller->mailbox,
+            &controller->receive_frame,
+            &controller->last_sequence)) {
+
+        waveform_view_set_data(
+            controller->waveform,
+            &controller->receive_frame);
+    }
+
+    return G_SOURCE_CONTINUE;
+}
+
+static void update_acquisition_config(
+    controller_t *controller)
+{
+    acquisition_config_t *config =
+        &controller->acquisition_config;
+
+    const waveform_display_t *display =
+        &controller->display;
+
+    config->seconds_per_div =
+        display->seconds_per_div;
+
+    config->trigger.horizontal_position_div =
+        display->horizontal_position_div;
+
+    for (unsigned ch = 0;
+         ch < WAVEFORM_MAX_CHANNELS;
+         ch++) {
+
+        config->channels[ch].enabled =
+            display->channels[ch].visible;
+
+        config->channels[ch].volts_per_div =
+            display->channels[ch].volts_per_div;
+
+        config->channels[ch].position_div =
+            display->channels[ch].zero_position_div;
+    }
+
+    if (!acquisition_worker_set_config(
+            controller->worker,
+            config)) {
+
+        g_warning(
+            "Invalid acquisition configuration");
+    }
+}
+
 controller_t *controller_create(
     GtkWidget *waveform)
 {
@@ -53,13 +128,19 @@ controller_t *controller_create(
         return NULL;
 
     controller_t *controller =
-        g_new0(controller_t, 1);
+        g_try_new0(controller_t, 1);
+
+    if (!controller)
+        return NULL;
 
     controller->waveform =
-       g_object_ref(waveform);
+        g_object_ref(waveform);
 
     waveform_display_init(
         &controller->display);
+
+    acquisition_config_init(
+        &controller->acquisition_config);
 
     controller->display.channels[0].visible =
         true;
@@ -76,28 +157,65 @@ controller_t *controller_create(
     controller->display.channels[1].zero_position_div =
         -2.0;
 
-    waveform_data_t *data =
-        g_new0(waveform_data_t, 1);
+    waveform_mailbox_init(
+        &controller->mailbox);
 
-    waveform_simulator_generate(data);
+    source_simulator_init(
+          &controller->simulator);
 
-    waveform_view_set_data(waveform, data);
+    acquisition_source_t source =
+       source_simulator_get_source(
+             &controller->simulator);
 
-    g_free(data);
+    controller->worker =
+       acquisition_worker_create(
+             &controller->mailbox,
+             &source);
+
+    if (!controller->worker)
+        goto failed;
+
+    update_acquisition_config(controller);
+
+    if (!acquisition_worker_start(
+            controller->worker))
+        goto failed;
+
+    waveform_view_set_position_callback(
+        waveform,
+        on_waveform_position_changed,
+        controller);
+
+    waveform_view_set_vertical_callback(
+        waveform,
+        on_waveform_vertical_changed,
+        controller);
 
     update_display(controller);
 
-    waveform_view_set_vertical_callback(
-          waveform,
-          on_waveform_vertical_changed,
-          controller);
+    controller->refresh_timer_id =
+        g_timeout_add(
+            33,
+            on_refresh_timer,
+            controller);
 
-    waveform_view_set_position_callback(
-          waveform,
-          on_waveform_position_changed,
-          controller);
+    controller_run(controller);
 
     return controller;
+
+failed:
+
+    acquisition_worker_destroy(
+        controller->worker);
+
+    waveform_mailbox_destroy(
+        &controller->mailbox);
+
+    g_object_unref(controller->waveform);
+
+    g_free(controller);
+
+    return NULL;
 }
 
 bool controller_get_display(
@@ -118,6 +236,18 @@ void controller_destroy(
     if (!controller)
         return;
 
+    /* Stop GUI refresh callbacks. */
+
+    if (controller->refresh_timer_id) {
+
+        g_source_remove(
+            controller->refresh_timer_id);
+
+        controller->refresh_timer_id = 0;
+    }
+
+    /* Disconnect waveform callbacks. */
+
     waveform_view_set_position_callback(
         controller->waveform,
         NULL,
@@ -128,11 +258,20 @@ void controller_destroy(
         NULL,
         NULL);
 
+    /* Stop and join acquisition thread. */
+
+    acquisition_worker_destroy(
+        controller->worker);
+
+    /* No thread can access mailbox now. */
+
+    waveform_mailbox_destroy(
+        &controller->mailbox);
+
     g_object_unref(controller->waveform);
 
     g_free(controller);
 }
-
 
 void controller_set_channel_visible(
     controller_t *controller,
@@ -147,6 +286,7 @@ void controller_set_channel_visible(
         visible;
 
     update_display(controller);
+    update_acquisition_config(controller);
 }
 
 
@@ -165,6 +305,7 @@ void controller_set_channel_scale(
         volts_per_div;
 
     update_display(controller);
+    update_acquisition_config(controller);
 }
 
 
@@ -182,6 +323,7 @@ void controller_set_channel_position(
         position_div;
 
     update_display(controller);
+    update_acquisition_config(controller);
 }
 
 
@@ -198,6 +340,8 @@ void controller_set_timebase(
         seconds_per_div;
 
     update_display(controller);
+
+    update_acquisition_config(controller);
 }
 
 
@@ -215,4 +359,40 @@ void controller_set_horizontal_position(
         position_div;
 
     update_display(controller);
+    update_acquisition_config(controller);
+}
+
+void controller_run(
+    controller_t *controller)
+{
+    if (!controller)
+        return;
+
+    acquisition_worker_set_mode(
+        controller->worker,
+        ACQUISITION_RUNNING);
+}
+
+
+void controller_stop(
+    controller_t *controller)
+{
+    if (!controller)
+        return;
+
+    acquisition_worker_set_mode(
+        controller->worker,
+        ACQUISITION_STOPPED);
+}
+
+
+void controller_single(
+    controller_t *controller)
+{
+    if (!controller)
+        return;
+
+    acquisition_worker_set_mode(
+        controller->worker,
+        ACQUISITION_SINGLE);
 }

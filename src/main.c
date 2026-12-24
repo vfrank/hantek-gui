@@ -69,6 +69,88 @@ static void on_controls_toggled(
             "Show controls");
 }
 
+static void on_run_clicked(
+    GtkButton *button,
+    gpointer user_data)
+{
+    (void)button;
+
+    controller_run(user_data);
+}
+
+
+static void on_stop_clicked(
+    GtkButton *button,
+    gpointer user_data)
+{
+    (void)button;
+
+    controller_stop(user_data);
+}
+
+
+static void on_single_clicked(
+    GtkButton *button,
+    gpointer user_data)
+{
+    (void)button;
+
+    controller_single(user_data);
+}
+
+static void add_acquisition_controls(
+    GtkHeaderBar *header,
+    controller_t *controller)
+{
+    GtkWidget *box =
+        gtk_box_new(
+            GTK_ORIENTATION_HORIZONTAL,
+            4);
+
+    GtkWidget *run =
+        gtk_button_new_with_label("RUN");
+
+    GtkWidget *stop =
+        gtk_button_new_with_label("STOP");
+
+    GtkWidget *single =
+        gtk_button_new_with_label("SINGLE");
+
+    gtk_widget_set_tooltip_text(
+        run, "Continuous acquisition");
+
+    gtk_widget_set_tooltip_text(
+        stop, "Stop acquisition");
+
+    gtk_widget_set_tooltip_text(
+        single, "Acquire one frame");
+
+    gtk_box_append(GTK_BOX(box), run);
+    gtk_box_append(GTK_BOX(box), stop);
+    gtk_box_append(GTK_BOX(box), single);
+
+    g_signal_connect(
+        run,
+        "clicked",
+        G_CALLBACK(on_run_clicked),
+        controller);
+
+    g_signal_connect(
+        stop,
+        "clicked",
+        G_CALLBACK(on_stop_clicked),
+        controller);
+
+    g_signal_connect(
+        single,
+        "clicked",
+        G_CALLBACK(on_single_clicked),
+        controller);
+
+    gtk_header_bar_pack_start(
+        header, box);
+}
+
 static void on_activate(
     GtkApplication *app,
     gpointer user_data)
@@ -83,7 +165,7 @@ static void on_activate(
         return;
     }
 
-    /* Main application window. */
+    /* Application window. */
 
     GtkWidget *window =
         gtk_application_window_new(app);
@@ -94,47 +176,57 @@ static void on_activate(
 
     gtk_window_set_default_size(
         GTK_WINDOW(window),
-        1024,
-        600);
-
-    /* Apply CSS. */
+        1024, 600);
 
     install_css();
 
-    /* Application header bar. */
+    /* Header bar. */
 
-    GtkWidget *header_bar =
-       gtk_header_bar_new();
+    GtkWidget *headerbar =
+        gtk_header_bar_new();
 
     gtk_header_bar_set_show_title_buttons(
-          GTK_HEADER_BAR(header_bar),
-          TRUE);
+        GTK_HEADER_BAR(headerbar),
+        TRUE);
 
     gtk_window_set_titlebar(
-          GTK_WINDOW(window),
-          header_bar);
+        GTK_WINDOW(window),
+        headerbar);
 
-    /* Main horizontal container. */
+    /* Main horizontal layout. */
 
     GtkWidget *root =
         gtk_box_new(
-            GTK_ORIENTATION_HORIZONTAL, 2);
+            GTK_ORIENTATION_HORIZONTAL,
+            0);
 
     gtk_window_set_child(
-        GTK_WINDOW(window), root);
+        GTK_WINDOW(window),
+        root);
 
-    /* Waveform display. */
+    /* Waveform view. */
 
     GtkWidget *waveform =
         waveform_view_new();
 
     gtk_box_append(
-        GTK_BOX(root), waveform);
+        GTK_BOX(root),
+        waveform);
 
-    /* Application controller. */
+    /* Controller. */
 
     controller_t *controller =
         controller_create(waveform);
+
+    if (!controller) {
+
+        g_warning("Cannot create controller");
+
+        gtk_window_destroy(
+            GTK_WINDOW(window));
+
+        return;
+    }
 
     g_object_set_data_full(
         G_OBJECT(window),
@@ -142,7 +234,13 @@ static void on_activate(
         controller,
         destroy_controller);
 
-    /* Collapsible control panel. */
+    /* RUN, STOP and SINGLE buttons. */
+
+    add_acquisition_controls(
+        GTK_HEADER_BAR(headerbar),
+        controller);
+
+    /* Collapsible sidebar. */
 
     GtkWidget *revealer =
         gtk_revealer_new();
@@ -163,9 +261,10 @@ static void on_activate(
     gtk_widget_set_vexpand(revealer, TRUE);
 
     gtk_box_append(
-        GTK_BOX(root), revealer);
+        GTK_BOX(root),
+        revealer);
 
-    /* Scrollable controls. */
+    /* Scrollable control panel. */
 
     GtkWidget *scroll =
         gtk_scrolled_window_new();
@@ -189,11 +288,12 @@ static void on_activate(
         GTK_REVEALER(revealer),
         scroll);
 
-    /* Vertical controls container. */
+    /* Controls container. */
 
     GtkWidget *controls =
         gtk_box_new(
-            GTK_ORIENTATION_VERTICAL, 4);
+            GTK_ORIENTATION_VERTICAL,
+            4);
 
     gtk_widget_set_margin_start(controls, 2);
     gtk_widget_set_margin_end(controls, 2);
@@ -204,17 +304,19 @@ static void on_activate(
         GTK_SCROLLED_WINDOW(scroll),
         controls);
 
-    /* Create horizontal controls. */
+    /* Horizontal controls. */
 
-    GtkWidget *horizontal =
-       timebase_controls_new(controller);
+    GtkWidget *timebase =
+        timebase_controls_new(controller);
 
-    if (horizontal)
-       gtk_box_append(
-             GTK_BOX(controls),
-             horizontal);
+    if (timebase) {
 
-    /* Create all four channel panels. */
+        gtk_box_append(
+            GTK_BOX(controls),
+            timebase);
+    }
+
+    /* Channel controls. */
 
     for (unsigned ch = 0;
          ch < WAVEFORM_MAX_CHANNELS;
@@ -224,39 +326,45 @@ static void on_activate(
             channel_controls_new(
                 controller, ch);
 
-        if (panel)
+        if (panel) {
+
             gtk_box_append(
-                GTK_BOX(controls), panel);
+                GTK_BOX(controls),
+                panel);
+        }
     }
 
-    /* Control panel toggle button. */
+    /* Sidebar visibility button. */
 
     GtkWidget *toggle =
-       gtk_toggle_button_new();
+        gtk_toggle_button_new();
 
     gtk_button_set_icon_name(
-          GTK_BUTTON(toggle),
-          "pan-end-symbolic");
+        GTK_BUTTON(toggle),
+        "pan-end-symbolic");
 
     gtk_toggle_button_set_active(
-          GTK_TOGGLE_BUTTON(toggle),
-          TRUE);
+        GTK_TOGGLE_BUTTON(toggle),
+        TRUE);
 
     gtk_widget_set_tooltip_text(
-          toggle, "Hide controls");
+        toggle,
+        "Hide controls");
 
     gtk_widget_add_css_class(
-          toggle, "flat");
+        toggle, "flat");
 
     gtk_header_bar_pack_end(
-          GTK_HEADER_BAR(header_bar),
-          toggle);
+        GTK_HEADER_BAR(headerbar),
+        toggle);
 
     g_signal_connect(
-          toggle,
-          "toggled",
-          G_CALLBACK(on_controls_toggled),
-          revealer);
+        toggle,
+        "toggled",
+        G_CALLBACK(on_controls_toggled),
+        revealer);
+
+    /* Show application window. */
 
     gtk_window_present(
         GTK_WINDOW(window));

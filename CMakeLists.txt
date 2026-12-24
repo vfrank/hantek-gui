@@ -8,6 +8,9 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 find_package(PkgConfig REQUIRED)
 
+pkg_check_modules(GLIB REQUIRED
+    IMPORTED_TARGET glib-2.0)
+
 pkg_check_modules(GTK4 REQUIRED
     IMPORTED_TARGET gtk4>=4.6
 )
@@ -24,11 +27,16 @@ add_executable(hantek-gui
     src/waveform_view.c
     src/waveform_data.c
     src/waveform_simulator.c
+    src/waveform_mailbox.c
+    src/acquisition_worker.c
+    src/acquisition_config.c
+    src/source_simulator.c
 )
 
 target_link_libraries(hantek-gui PRIVATE
     PkgConfig::GTK4
     PkgConfig::CAIRO
+    PkgConfig::GLIB
     m
 )
 
@@ -36,4 +44,107 @@ target_compile_options(hantek-gui PRIVATE
     -Wall
     -Wextra
     -Wpedantic
+)
+
+enable_testing()
+
+add_executable(test_waveform_mailbox
+    tests/test_waveform_mailbox.c
+    src/waveform_mailbox.c
+    src/waveform_data.c
+)
+
+target_include_directories(
+    test_waveform_mailbox
+    PRIVATE src
+)
+
+target_link_libraries(
+    test_waveform_mailbox
+    PRIVATE PkgConfig::GLIB
+)
+
+target_compile_options(
+    test_waveform_mailbox
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME waveform_mailbox
+    COMMAND test_waveform_mailbox
+)
+
+add_executable(test_acquisition_worker
+    tests/test_acquisition_worker.c
+    src/acquisition_worker.c
+    src/acquisition_config.c
+    src/waveform_mailbox.c
+    src/waveform_data.c
+    src/waveform_simulator.c
+    src/source_simulator.c
+)
+
+target_include_directories(
+    test_acquisition_worker
+    PRIVATE src
+)
+
+target_link_libraries(
+    test_acquisition_worker
+    PRIVATE
+        PkgConfig::GLIB
+        m
+)
+
+target_compile_options(
+    test_acquisition_worker
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME acquisition_worker
+    COMMAND test_acquisition_worker
+)
+
+set_tests_properties(
+    acquisition_worker
+    PROPERTIES TIMEOUT 30
+)
+
+add_executable(test_acquisition_source
+    tests/test_acquisition_source.c
+    tests/source_mock.c
+    src/acquisition_worker.c
+    src/acquisition_config.c
+    src/waveform_mailbox.c
+    src/waveform_data.c
+)
+
+target_include_directories(
+    test_acquisition_source
+    PRIVATE
+        src
+        tests
+)
+
+target_link_libraries(
+    test_acquisition_source
+    PRIVATE
+        PkgConfig::GLIB
+        m
+)
+
+target_compile_options(
+    test_acquisition_source
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME acquisition_source
+    COMMAND test_acquisition_source
+)
+
+set_tests_properties(
+    acquisition_source
+    PROPERTIES TIMEOUT 30
 )

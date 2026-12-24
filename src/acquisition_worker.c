@@ -1,0 +1,457 @@
+#include "acquisition_worker.h"
+
+#include <glib.h>
+
+#define FRAME_PERIOD_US 20000
+#define CAPTURE_TIMEOUT_MS 2000
+
+struct acquisition_worker {
+
+    waveform_mailbox_t *mailbox;
+
+    acquisition_source_t source;
+
+    GThread *thread;
+
+    GMutex mutex;
+    GCond condition;
+
+    bool shutdown_requested;
+
+    acquisition_mode_t mode;
+
+    uint64_t command_sequence;
+
+    acquisition_config_t pending_config;
+
+    uint64_t config_sequence;
+
+    int last_error;
+
+    waveform_data_t frame;
+};
+
+
+static gpointer worker_thread(
+    gpointer user_data)
+{
+    acquisition_worker_t *worker =
+        user_data;
+
+    const acquisition_source_ops_t *ops =
+        worker->source.ops;
+
+    void *context =
+        worker->source.context;
+
+    bool opened = false;
+    bool configured = false;
+
+    uint64_t applied_config_sequence = 0;
+
+    g_mutex_lock(&worker->mutex);
+
+    while (!worker->shutdown_requested) {
+
+        while (!worker->shutdown_requested &&
+               worker->mode == ACQUISITION_STOPPED) {
+
+            g_cond_wait(
+                &worker->condition,
+                &worker->mutex);
+        }
+
+        if (worker->shutdown_requested)
+            break;
+
+        acquisition_mode_t mode =
+            worker->mode;
+
+        uint64_t command_sequence =
+            worker->command_sequence;
+
+        uint64_t config_sequence =
+            worker->config_sequence;
+
+        acquisition_config_t config =
+            worker->pending_config;
+
+        g_mutex_unlock(&worker->mutex);
+
+        int result = ACQUISITION_OK;
+
+        bool recoverable_timeout = false;
+
+        /* Open the source. */
+
+        if (!opened) {
+
+            result = ops->open(context);
+
+            if (result == ACQUISITION_OK) {
+
+                opened = true;
+                configured = false;
+            }
+        }
+
+        /* Apply configuration if necessary. */
+
+        if (result == ACQUISITION_OK &&
+            (!configured ||
+             applied_config_sequence !=
+                 config_sequence)) {
+
+            result = ops->configure(
+                context,
+                &config);
+
+            configured =
+                result == ACQUISITION_OK;
+
+            if (configured) {
+
+                applied_config_sequence =
+                    config_sequence;
+            }
+        }
+
+        /*
+         * Only check for obsolete commands
+         * before capture if preparation
+         * was successful.
+         */
+
+        if (result == ACQUISITION_OK) {
+
+            g_mutex_lock(&worker->mutex);
+
+            if (worker->shutdown_requested)
+                break;
+
+            if (command_sequence !=
+                    worker->command_sequence ||
+                config_sequence !=
+                    worker->config_sequence)
+                continue;
+
+            g_mutex_unlock(&worker->mutex);
+
+            result = ops->capture(
+                context,
+                &worker->frame,
+                CAPTURE_TIMEOUT_MS);
+
+            recoverable_timeout =
+                result == ACQUISITION_ERR_TIMEOUT;
+        }
+
+        /*
+         * Hardware cleanup must occur
+         * regardless of command sequence.
+         */
+
+        if (result != ACQUISITION_OK &&
+            !recoverable_timeout) {
+
+            if (opened)
+                ops->close(context);
+
+            opened = false;
+            configured = false;
+        }
+
+        g_mutex_lock(&worker->mutex);
+
+        if (worker->shutdown_requested)
+            break;
+
+        /*
+         * Preserve fatal error information
+         * even if the command is obsolete.
+         */
+
+        if (result != ACQUISITION_OK &&
+            !recoverable_timeout) {
+
+            worker->last_error = result;
+        }
+
+        /*
+         * Do not publish obsolete frames
+         * or overwrite newer commands.
+         */
+
+        if (command_sequence !=
+                worker->command_sequence ||
+            config_sequence !=
+                worker->config_sequence)
+            continue;
+
+        worker->last_error = result;
+
+        if (result == ACQUISITION_OK) {
+
+            waveform_mailbox_publish(
+                worker->mailbox,
+                &worker->frame);
+
+            if (mode == ACQUISITION_SINGLE) {
+
+                worker->mode =
+                    ACQUISITION_STOPPED;
+
+                continue;
+            }
+
+        } else if (!recoverable_timeout) {
+
+            worker->mode =
+                ACQUISITION_STOPPED;
+
+            continue;
+        }
+
+        /* Interruptible acquisition delay. */
+
+        gint64 deadline =
+            g_get_monotonic_time() +
+            FRAME_PERIOD_US;
+
+        while (!worker->shutdown_requested &&
+               command_sequence ==
+                   worker->command_sequence &&
+               config_sequence ==
+                   worker->config_sequence) {
+
+            if (!g_cond_wait_until(
+                    &worker->condition,
+                    &worker->mutex,
+                    deadline))
+                break;
+        }
+    }
+
+    g_mutex_unlock(&worker->mutex);
+
+    if (opened)
+        ops->close(context);
+
+    return NULL;
+}
+
+
+acquisition_worker_t *acquisition_worker_create(
+    waveform_mailbox_t *mailbox,
+    const acquisition_source_t *source)
+{
+    if (!mailbox ||
+        !acquisition_source_validate(source))
+        return NULL;
+
+    acquisition_worker_t *worker =
+        g_try_new0(acquisition_worker_t, 1);
+
+    if (!worker)
+        return NULL;
+
+    worker->mailbox = mailbox;
+
+    worker->source = *source;
+
+    g_mutex_init(&worker->mutex);
+    g_cond_init(&worker->condition);
+
+    worker->mode =
+        ACQUISITION_STOPPED;
+
+    worker->last_error =
+        ACQUISITION_OK;
+
+    acquisition_config_init(
+        &worker->pending_config);
+
+    waveform_data_init(
+        &worker->frame);
+
+    return worker;
+}
+
+bool acquisition_worker_set_config(
+    acquisition_worker_t *worker,
+    const acquisition_config_t *config)
+{
+    if (!worker ||
+        !acquisition_config_validate(config))
+        return false;
+
+    g_mutex_lock(&worker->mutex);
+
+    worker->pending_config = *config;
+
+    worker->config_sequence++;
+
+    g_cond_signal(&worker->condition);
+
+    g_mutex_unlock(&worker->mutex);
+
+    return true;
+}
+
+int acquisition_worker_get_last_error(
+    acquisition_worker_t *worker)
+{
+    if (!worker)
+        return ACQUISITION_ERR_INVALID_PARAMETER;
+
+    g_mutex_lock(&worker->mutex);
+
+    int result = worker->last_error;
+
+    g_mutex_unlock(&worker->mutex);
+
+    return result;
+}
+
+
+bool acquisition_worker_get_config(
+    acquisition_worker_t *worker,
+    acquisition_config_t *config)
+{
+    if (!worker || !config)
+        return false;
+
+    g_mutex_lock(&worker->mutex);
+
+    *config = worker->pending_config;
+
+    g_mutex_unlock(&worker->mutex);
+
+    return true;
+}
+
+bool acquisition_worker_start(
+    acquisition_worker_t *worker)
+{
+    if (!worker)
+        return false;
+
+    if (worker->thread)
+        return true;
+
+    g_mutex_lock(&worker->mutex);
+
+    worker->shutdown_requested = false;
+
+    g_mutex_unlock(&worker->mutex);
+
+    GError *error = NULL;
+
+    worker->thread =
+        g_thread_try_new(
+            "acquisition",
+            worker_thread,
+            worker,
+            &error);
+
+    if (!worker->thread) {
+
+        if (error) {
+            g_warning(
+                "Cannot start acquisition: %s",
+                error->message);
+
+            g_error_free(error);
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
+
+void acquisition_worker_stop(
+    acquisition_worker_t *worker)
+{
+    if (!worker || !worker->thread)
+        return;
+
+    g_mutex_lock(&worker->mutex);
+
+    worker->shutdown_requested = true;
+
+    worker->mode = ACQUISITION_STOPPED;
+
+    worker->command_sequence++;
+
+    g_cond_signal(&worker->condition);
+
+    g_mutex_unlock(&worker->mutex);
+
+    g_thread_join(worker->thread);
+
+    worker->thread = NULL;
+}
+
+
+void acquisition_worker_destroy(
+    acquisition_worker_t *worker)
+{
+    if (!worker)
+        return;
+
+    acquisition_worker_stop(worker);
+
+    g_cond_clear(&worker->condition);
+    g_mutex_clear(&worker->mutex);
+
+    g_free(worker);
+}
+
+
+void acquisition_worker_set_mode(
+    acquisition_worker_t *worker,
+    acquisition_mode_t mode)
+{
+    if (!worker)
+        return;
+
+    switch (mode) {
+
+    case ACQUISITION_STOPPED:
+    case ACQUISITION_RUNNING:
+    case ACQUISITION_SINGLE:
+        break;
+
+    default:
+        return;
+    }
+
+    g_mutex_lock(&worker->mutex);
+
+    worker->mode = mode;
+
+    worker->command_sequence++;
+
+    g_cond_signal(&worker->condition);
+
+    g_mutex_unlock(&worker->mutex);
+}
+
+
+acquisition_mode_t acquisition_worker_get_mode(
+    acquisition_worker_t *worker)
+{
+    if (!worker)
+        return ACQUISITION_STOPPED;
+
+    g_mutex_lock(&worker->mutex);
+
+    acquisition_mode_t mode =
+        worker->mode;
+
+    g_mutex_unlock(&worker->mutex);
+
+    return mode;
+}
