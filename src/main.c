@@ -151,11 +151,28 @@ static void add_acquisition_controls(
         header, box);
 }
 
+static gint on_handle_local_options(
+    GApplication *app,
+    GVariantDict *options,
+    gpointer user_data)
+{
+    (void)app;
+
+    bool *use_hantek = user_data;
+
+    *use_hantek =
+        g_variant_dict_contains(
+            options, "hantek");
+
+    return -1;
+}
+
 static void on_activate(
     GtkApplication *app,
     gpointer user_data)
 {
-    (void)user_data;
+   bool use_hantek =
+      *(const bool *)user_data;
 
     GtkWindow *existing =
         gtk_application_get_active_window(app);
@@ -171,8 +188,10 @@ static void on_activate(
         gtk_application_window_new(app);
 
     gtk_window_set_title(
-        GTK_WINDOW(window),
-        "Hantek Oscilloscope");
+          GTK_WINDOW(window),
+          use_hantek
+          ? "Hantek Oscilloscope - USB"
+          : "Hantek Oscilloscope - Simulator");
 
     gtk_window_set_default_size(
         GTK_WINDOW(window),
@@ -216,7 +235,9 @@ static void on_activate(
     /* Controller. */
 
     controller_t *controller =
-        controller_create(waveform);
+       controller_create(
+             waveform,
+             use_hantek);
 
     if (!controller) {
 
@@ -372,16 +393,33 @@ static void on_activate(
 
 int main(int argc, char **argv)
 {
+    bool use_hantek = false;
+
     GtkApplication *app =
         gtk_application_new(
             "org.hantek.oscilloscope",
-            G_APPLICATION_DEFAULT_FLAGS);
+            G_APPLICATION_NON_UNIQUE);
+
+    g_application_add_main_option(
+        G_APPLICATION(app),
+        "hantek",
+        '\0',
+        G_OPTION_FLAG_NONE,
+        G_OPTION_ARG_NONE,
+        "Use real Hantek oscilloscope",
+        NULL);
+
+    g_signal_connect(
+        app,
+        "handle-local-options",
+        G_CALLBACK(on_handle_local_options),
+        &use_hantek);
 
     g_signal_connect(
         app,
         "activate",
         G_CALLBACK(on_activate),
-        NULL);
+        &use_hantek);
 
     int status = g_application_run(
         G_APPLICATION(app),

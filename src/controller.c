@@ -5,6 +5,7 @@
 #include "acquisition_worker.h"
 #include "acquisition_config.h"
 #include "source_simulator.h"
+#include "source_hantek.h"
 
 #include <math.h>
 
@@ -25,6 +26,8 @@ struct controller {
     uint64_t last_sequence;
 
     source_simulator_t simulator;
+
+    source_hantek_t hantek;
 
     guint refresh_timer_id;
 };
@@ -122,7 +125,8 @@ static void update_acquisition_config(
 }
 
 controller_t *controller_create(
-    GtkWidget *waveform)
+    GtkWidget *waveform,
+    bool use_hantek)
 {
     if (!waveform)
         return NULL;
@@ -146,10 +150,10 @@ controller_t *controller_create(
         true;
 
     controller->display.channels[0].volts_per_div =
-        0.5;
+        use_hantek ? 0.1 : 0.5;
 
     controller->display.channels[1].visible =
-        true;
+        !use_hantek;
 
     controller->display.channels[1].volts_per_div =
         0.5;
@@ -160,17 +164,29 @@ controller_t *controller_create(
     waveform_mailbox_init(
         &controller->mailbox);
 
-    source_simulator_init(
-          &controller->simulator);
+    acquisition_source_t source;
 
-    acquisition_source_t source =
-       source_simulator_get_source(
-             &controller->simulator);
+    if (use_hantek) {
+
+        source_hantek_init(
+            &controller->hantek);
+
+        source = source_hantek_get_source(
+            &controller->hantek);
+
+    } else {
+
+        source_simulator_init(
+            &controller->simulator);
+
+        source = source_simulator_get_source(
+            &controller->simulator);
+    }
 
     controller->worker =
-       acquisition_worker_create(
-             &controller->mailbox,
-             &source);
+        acquisition_worker_create(
+            &controller->mailbox,
+            &source);
 
     if (!controller->worker)
         goto failed;

@@ -9,7 +9,8 @@
 typedef struct controller controller_t;
 
 controller_t *controller_create(
-    GtkWidget *waveform);
+    GtkWidget *waveform,
+    bool use_hantek);
 
 void controller_destroy(
     controller_t *controller);

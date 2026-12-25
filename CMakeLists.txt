@@ -19,6 +19,48 @@ pkg_check_modules(CAIRO REQUIRED
     IMPORTED_TARGET cairo
 )
 
+pkg_check_modules(
+    LIBUSB REQUIRED
+    IMPORTED_TARGET libusb-1.0
+)
+
+set(
+    HANTEK_ROOT
+    "${CMAKE_CURRENT_SOURCE_DIR}/../libhantek"
+    CACHE PATH
+    "Path to libhantek project"
+)
+
+set(
+    HANTEK_LIBRARY
+    "${HANTEK_ROOT}/build/libhantek.a"
+    CACHE FILEPATH
+    "Path to libhantek static library"
+)
+
+if(NOT EXISTS "${HANTEK_LIBRARY}")
+    message(FATAL_ERROR
+        "libhantek not found: ${HANTEK_LIBRARY}")
+endif()
+
+add_library(hantek STATIC IMPORTED)
+
+set_target_properties(
+    hantek PROPERTIES
+
+    IMPORTED_LOCATION
+        "${HANTEK_LIBRARY}"
+
+    INTERFACE_INCLUDE_DIRECTORIES
+        "${HANTEK_ROOT}/include"
+)
+
+target_link_libraries(
+    hantek INTERFACE
+    PkgConfig::LIBUSB
+    m
+)
+
 add_executable(hantek-gui
     src/main.c
     src/controller.c
@@ -31,12 +73,18 @@ add_executable(hantek-gui
     src/acquisition_worker.c
     src/acquisition_config.c
     src/source_simulator.c
+    src/source_hantek.c
 )
 
-target_link_libraries(hantek-gui PRIVATE
+target_link_libraries(
+    hantek-gui PRIVATE
+
     PkgConfig::GTK4
     PkgConfig::CAIRO
     PkgConfig::GLIB
+
+    hantek
+
     m
 )
 

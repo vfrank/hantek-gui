@@ -1,5 +1,18 @@
 #include "source_mock.h"
 
+static gint atomic_int_exchange(gint *ptr, gint value)
+{
+    gint old_value;
+
+    do
+    {
+        old_value = g_atomic_int_get(ptr);
+    }
+    while (!g_atomic_int_compare_and_exchange(
+        ptr, old_value, value));
+
+    return old_value;
+}
 
 static int mock_open(void *context)
 {
@@ -7,7 +20,7 @@ static int mock_open(void *context)
 
     g_atomic_int_inc(&mock->open_calls);
 
-    int error = g_atomic_int_exchange(
+    int error = atomic_int_exchange(
         &mock->next_open_error,
         ACQUISITION_OK);
 
@@ -44,7 +57,7 @@ static int mock_configure(
     g_atomic_int_inc(
         &mock->configure_calls);
 
-    int error = g_atomic_int_exchange(
+    int error = atomic_int_exchange(
         &mock->next_configure_error,
         ACQUISITION_OK);
 
@@ -74,7 +87,7 @@ static int mock_capture(
     g_atomic_int_inc(
         &mock->capture_calls);
 
-    int error = g_atomic_int_exchange(
+    int error = atomic_int_exchange(
         &mock->next_capture_error,
         ACQUISITION_OK);
 
