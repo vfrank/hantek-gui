@@ -20,6 +20,8 @@ struct acquisition_worker {
 
     acquisition_mode_t mode;
 
+    acquisition_status_t status;
+
     uint64_t command_sequence;
 
     acquisition_config_t pending_config;
@@ -192,24 +194,40 @@ static gpointer worker_thread(
 
         if (result == ACQUISITION_OK) {
 
-            waveform_mailbox_publish(
-                worker->mailbox,
-                &worker->frame);
+           worker->status =
+              worker->frame.triggered
+              ? ACQUISITION_STATUS_TRIGGERED
+              : ACQUISITION_STATUS_AUTO;
 
-            if (mode == ACQUISITION_SINGLE) {
+           waveform_mailbox_publish(
+                 worker->mailbox,
+                 &worker->frame);
 
-                worker->mode =
-                    ACQUISITION_STOPPED;
+           if (mode == ACQUISITION_SINGLE) {
 
-                continue;
-            }
+              worker->mode =
+                 ACQUISITION_STOPPED;
 
-        } else if (!recoverable_timeout) {
+              worker->status =
+                 ACQUISITION_STATUS_STOPPED;
 
-            worker->mode =
-                ACQUISITION_STOPPED;
+              continue;
+           }
 
-            continue;
+        } else if (recoverable_timeout) {
+
+           worker->status =
+              ACQUISITION_STATUS_WAITING;
+
+        } else {
+
+           worker->status =
+              ACQUISITION_STATUS_ERROR;
+
+           worker->mode =
+              ACQUISITION_STOPPED;
+
+           continue;
         }
 
         /* Interruptible acquisition delay. */
@@ -265,6 +283,9 @@ acquisition_worker_t *acquisition_worker_create(
     worker->mode =
         ACQUISITION_STOPPED;
 
+    worker->status =
+       ACQUISITION_STATUS_STOPPED;
+
     worker->last_error =
         ACQUISITION_OK;
 
@@ -290,6 +311,12 @@ bool acquisition_worker_set_config(
     worker->pending_config = *config;
 
     worker->config_sequence++;
+
+    if (worker->mode != ACQUISITION_STOPPED) {
+
+       worker->status =
+          ACQUISITION_STATUS_WAITING;
+    }
 
     g_cond_signal(&worker->condition);
 
@@ -383,6 +410,8 @@ void acquisition_worker_stop(
 
     worker->mode = ACQUISITION_STOPPED;
 
+    worker->status = ACQUISITION_STATUS_STOPPED;
+
     worker->command_sequence++;
 
     g_cond_signal(&worker->condition);
@@ -432,6 +461,11 @@ void acquisition_worker_set_mode(
 
     worker->mode = mode;
 
+    worker->status =
+       mode == ACQUISITION_STOPPED
+       ? ACQUISITION_STATUS_STOPPED
+       : ACQUISITION_STATUS_WAITING;
+
     worker->command_sequence++;
 
     g_cond_signal(&worker->condition);
@@ -455,3 +489,20 @@ acquisition_mode_t acquisition_worker_get_mode(
 
     return mode;
 }
+
+acquisition_status_t acquisition_worker_get_status(
+    acquisition_worker_t *worker)
+{
+    if (!worker)
+        return ACQUISITION_STATUS_ERROR;
+
+    g_mutex_lock(&worker->mutex);
+
+    acquisition_status_t status =
+        worker->status;
+
+    g_mutex_unlock(&worker->mutex);
+
+    return status;
+}
+

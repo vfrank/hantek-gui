@@ -130,6 +130,34 @@ static void add_acquisition_controls(
     gtk_box_append(GTK_BOX(box), stop);
     gtk_box_append(GTK_BOX(box), single);
 
+    /* Acquisition status indicator. */
+
+    GtkWidget *status =
+       gtk_label_new("STOPPED");
+
+    gtk_label_set_width_chars(
+          GTK_LABEL(status), 10);
+
+    gtk_widget_set_margin_start(
+          status, 12);
+
+    gtk_widget_set_margin_end(
+          status, 4);
+
+    gtk_widget_set_tooltip_text(
+          status,
+          "Acquisition status");
+
+    gtk_box_append(
+          GTK_BOX(box),
+          status);
+
+    controller_set_status_label(
+          controller,
+          GTK_LABEL(status));
+
+    /* Connect signals. */
+
     g_signal_connect(
         run,
         "clicked",

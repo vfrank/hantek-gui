@@ -18,6 +18,14 @@ typedef enum {
 
 } acquisition_mode_t;
 
+typedef enum {
+    ACQUISITION_STATUS_STOPPED = 0,
+    ACQUISITION_STATUS_WAITING,
+    ACQUISITION_STATUS_TRIGGERED,
+    ACQUISITION_STATUS_AUTO,
+    ACQUISITION_STATUS_ERROR
+
+} acquisition_status_t;
 
 acquisition_worker_t *acquisition_worker_create(
     waveform_mailbox_t *mailbox,
@@ -44,6 +52,9 @@ void acquisition_worker_set_mode(
     acquisition_mode_t mode);
 
 acquisition_mode_t acquisition_worker_get_mode(
+    acquisition_worker_t *worker);
+
+acquisition_status_t acquisition_worker_get_status(
     acquisition_worker_t *worker);
 
 bool acquisition_worker_set_config(

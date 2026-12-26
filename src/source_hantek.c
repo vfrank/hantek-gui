@@ -396,9 +396,9 @@ static int source_configure(
     source->capture_timeout_ms =
        calculate_capture_timeout_ms(&hw);
 
-    g_message(
-          "Hantek capture timeout: %u ms",
-          (unsigned)source->capture_timeout_ms);
+    //g_message(
+    //      "Hantek capture timeout: %u ms",
+    //      (unsigned)source->capture_timeout_ms);
 
     source->configured = true;
 

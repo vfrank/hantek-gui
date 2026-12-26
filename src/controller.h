@@ -84,4 +84,8 @@ bool controller_get_trigger_config(
     const controller_t *controller,
     acquisition_trigger_config_t *config);
 
+void controller_set_status_label(
+    controller_t *controller,
+    GtkLabel *label);
+
 #endif

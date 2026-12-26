@@ -14,6 +14,10 @@ struct controller {
 
     GtkWidget *waveform;
 
+    GtkLabel *status_label;
+
+    acquisition_status_t displayed_status;
+
     waveform_display_t display;
 
     waveform_mailbox_t mailbox;
@@ -33,6 +37,73 @@ struct controller {
     guint refresh_timer_id;
 };
 
+static void update_acquisition_status(
+    controller_t *controller)
+{
+    if (!controller->status_label)
+        return;
+
+    acquisition_status_t status =
+        acquisition_worker_get_status(
+            controller->worker);
+
+    if (status == controller->displayed_status)
+        return;
+
+    controller->displayed_status = status;
+
+    const char *text;
+    const char *color;
+
+    switch (status) {
+
+    case ACQUISITION_STATUS_STOPPED:
+
+        text = "STOPPED";
+        color = "#e05050";
+        break;
+
+    case ACQUISITION_STATUS_WAITING:
+
+        text = "WAITING";
+        color = "#e0b040";
+        break;
+
+    case ACQUISITION_STATUS_TRIGGERED:
+
+        text = "TRIGGERED";
+        color = "#40c070";
+        break;
+
+    case ACQUISITION_STATUS_AUTO:
+
+        text = "AUTO";
+        color = "#5090e0";
+        break;
+
+    case ACQUISITION_STATUS_ERROR:
+
+    default:
+
+        text = "ERROR";
+        color = "#ff4040";
+        break;
+    }
+
+    char markup[128];
+
+    g_snprintf(
+        markup,
+        sizeof(markup),
+        "<span foreground=\"%s\" "
+        "weight=\"bold\">%s</span>",
+        color,
+        text);
+
+    gtk_label_set_markup(
+        controller->status_label,
+        markup);
+}
 
 static void update_display(
     controller_t *controller)
@@ -108,6 +179,8 @@ static gboolean on_refresh_timer(
             controller->waveform,
             &controller->receive_frame);
     }
+
+    update_acquisition_status(controller);
 
     return G_SOURCE_CONTINUE;
 }
@@ -293,6 +366,8 @@ void controller_destroy(
 
         controller->refresh_timer_id = 0;
     }
+    g_clear_object(
+          &controller->status_label);
 
     /* Disconnect waveform callbacks. */
 
@@ -586,3 +661,26 @@ bool controller_get_trigger_config(
 
     return true;
 }
+
+void controller_set_status_label(
+    controller_t *controller,
+    GtkLabel *label)
+{
+    if (!controller)
+        return;
+
+    g_set_object(
+        &controller->status_label,
+        label);
+
+    if (!label)
+        return;
+
+    /* Force initial status update. */
+
+    controller->displayed_status =
+        (acquisition_status_t)-1;
+
+    update_acquisition_status(controller);
+}
+
