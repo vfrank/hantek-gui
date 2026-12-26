@@ -33,4 +33,18 @@ void waveform_view_set_vertical_callback(
     GtkWidget *widget,
     waveform_vertical_callback_t callback,
     void *user_data);
+
+void waveform_view_set_trigger_level(
+    GtkWidget *widget,
+    unsigned channel,
+    double voltage);
+
+typedef void (*waveform_trigger_level_callback_t)(
+    double voltage,
+    void *user_data);
+
+void waveform_view_set_trigger_level_callback(
+    GtkWidget *widget,
+    waveform_trigger_level_callback_t callback,
+    void *user_data);
 #endif

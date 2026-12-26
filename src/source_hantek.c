@@ -214,6 +214,57 @@ static uint32_t calculate_capture_timeout_ms(
     return (uint32_t)ceil(timeout_ms);
 }
 
+static int configure_trigger_level(
+    source_hantek_t *source,
+    hantek_config_t *hw,
+    double voltage)
+{
+    hantek_scaling_t scaling;
+
+    int rc = hantek_get_scaling(
+        source->device,
+        hw,
+        hw->trigger.source,
+        &scaling);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    double min_voltage =
+        hantek_scaling_adc_to_voltage(
+            &scaling, 0);
+
+    double max_voltage =
+        hantek_scaling_adc_to_voltage(
+            &scaling, HANTEK_TRIGGER_LEVEL_MAX);
+
+    double limited_voltage =
+        CLAMP(voltage, min_voltage, max_voltage);
+
+    uint8_t code;
+
+    rc = hantek_scaling_voltage_to_adc(
+        &scaling,
+        limited_voltage,
+        &code);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    hw->trigger.level = code;
+
+    //g_message(
+    //    "Trigger CH%u: requested=%.4f V, "
+    //    "actual=%.4f V, raw=%u",
+    //    (unsigned)hw->trigger.source + 1u,
+    //    voltage,
+    //    hantek_scaling_adc_to_voltage(
+    //        &scaling, code),
+    //    (unsigned)code);
+
+    return HANTEK_OK;
+}
+
 static int source_configure(
     void *context,
     const acquisition_config_t *config)
@@ -311,8 +362,6 @@ static int source_configure(
     hw.trigger.source =
         (uint8_t)trigger_source;
 
-    hw.trigger.level = config->trigger.level_raw;
-
     hw.trigger.slope =
         config->trigger.slope ==
             ACQUISITION_TRIGGER_FALLING
@@ -328,6 +377,14 @@ static int source_configure(
     hw.trigger.horizontal_position_percent =
         config->trigger.horizontal_position_div *
         10.0;
+
+    result = configure_trigger_level(
+          source,
+          &hw,
+          config->trigger.level_volts);
+
+    if (result != HANTEK_OK)
+       return translate_error(result);
 
     result = hantek_configure(
           source->device,
@@ -393,35 +450,6 @@ static int source_capture(
 
     if (result != HANTEK_OK)
        return translate_error(result);
-
-    // debug code
-    uint8_t min = 255;
-    uint8_t max = 0;
-
-    for (uint32_t i = 0; i < raw.sample_count; i++) {
-
-       uint8_t sample;
-
-       if (hantek_frame_get_sample(
-                &raw, 0, i, &sample) != HANTEK_OK)
-          continue;
-
-       if (sample < min)
-          min = sample;
-
-       if (sample > max)
-          max = sample;
-    }
-
-    g_print(
-          "ADC: min=%u max=%u middle=%u "
-          "triggered=%u trigger_sample=%u\n",
-          (unsigned)min,
-          (unsigned)max,
-          ((unsigned)min + max) / 2u,
-          (unsigned)raw.triggered,
-          (unsigned)raw.trigger_sample);
-    // debug code end
 
     if (raw.sample_count == 0 ||
         raw.sample_count >

@@ -138,6 +138,22 @@ static void on_vdiv_changed(
         vdiv_values[index]);
 }
 
+static void on_bandwidth_limit_changed(
+    GtkCheckButton *button,
+    gpointer user_data)
+{
+    channel_controls_state_t *state =
+        user_data;
+
+    bool enabled =
+        gtk_check_button_get_active(button);
+
+    controller_set_channel_bandwidth_limit(
+        state->controller,
+        state->channel,
+        enabled);
+}
+
 static void on_zero_clicked(
     GtkButton *button,
     gpointer user_data)
@@ -314,6 +330,26 @@ GtkWidget *channel_controls_new(
 
     gtk_box_append(GTK_BOX(box), vdiv);
 
+    /* Bandwidth limit checkbox. */
+
+    GtkWidget *bandwidth_limit =
+       gtk_check_button_new_with_label(
+             "BW Limit");
+
+    gtk_check_button_set_active(
+          GTK_CHECK_BUTTON(bandwidth_limit),
+          controller_get_channel_bandwidth_limit(
+             controller,
+             channel));
+
+    gtk_widget_set_tooltip_text(
+          bandwidth_limit,
+          "Enable analog bandwidth limit");
+
+    gtk_box_append(
+          GTK_BOX(box),
+          bandwidth_limit);
+
     /* Zero position button. */
 
     GtkWidget *zero =
@@ -337,12 +373,6 @@ GtkWidget *channel_controls_new(
         state);
 
     g_signal_connect(
-        vdiv,
-        "notify::selected",
-        G_CALLBACK(on_vdiv_changed),
-        state);
-
-    g_signal_connect(
           vdiv,
           "value-changed",
           G_CALLBACK(on_vdiv_changed),
@@ -353,6 +383,12 @@ GtkWidget *channel_controls_new(
         "clicked",
         G_CALLBACK(on_zero_clicked),
         state);
+
+    g_signal_connect(
+          bandwidth_limit,
+          "toggled",
+          G_CALLBACK(on_bandwidth_limit_changed),
+          state);
 
     return frame;
 }

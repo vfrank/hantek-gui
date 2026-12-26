@@ -42,6 +42,18 @@ static void update_display(
         &controller->display);
 }
 
+static void update_trigger_display(
+    controller_t *controller)
+{
+    const acquisition_trigger_config_t *trigger =
+        &controller->acquisition_config.trigger;
+
+    waveform_view_set_trigger_level(
+        controller->waveform,
+        trigger->source,
+        trigger->level_volts);
+}
+
 static void on_waveform_position_changed(
     double position_div,
     void *user_data)
@@ -67,6 +79,19 @@ static void on_waveform_vertical_changed(
         channel,
         position_div);
 }
+
+static void on_waveform_trigger_level_changed(
+    double voltage,
+    void *user_data)
+{
+    controller_t *controller =
+        user_data;
+
+    controller_set_trigger_level(
+        controller,
+        voltage);
+}
+
 
 static gboolean on_refresh_timer(
     gpointer user_data)
@@ -208,7 +233,13 @@ controller_t *controller_create(
         on_waveform_vertical_changed,
         controller);
 
+    waveform_view_set_trigger_level_callback(
+          waveform,
+          on_waveform_trigger_level_changed,
+          controller);
+
     update_display(controller);
+    update_trigger_display(controller);
 
     controller->refresh_timer_id =
         g_timeout_add(
@@ -274,6 +305,11 @@ void controller_destroy(
         controller->waveform,
         NULL,
         NULL);
+
+    waveform_view_set_trigger_level_callback(
+          controller->waveform,
+          NULL,
+          NULL);
 
     /* Stop and join acquisition thread. */
 
@@ -341,6 +377,39 @@ void controller_set_channel_position(
 
     update_display(controller);
     update_acquisition_config(controller);
+}
+
+void controller_set_channel_bandwidth_limit(
+    controller_t *controller,
+    unsigned channel,
+    bool enabled)
+{
+    if (!controller ||
+        channel >= WAVEFORM_MAX_CHANNELS)
+        return;
+
+    acquisition_channel_config_t *cfg =
+        &controller->acquisition_config.channels[channel];
+
+    if (cfg->bandwidth_limit == enabled)
+        return;
+
+    cfg->bandwidth_limit = enabled;
+
+    update_acquisition_config(controller);
+}
+
+
+bool controller_get_channel_bandwidth_limit(
+    const controller_t *controller,
+    unsigned channel)
+{
+    if (!controller ||
+        channel >= WAVEFORM_MAX_CHANNELS)
+        return false;
+
+    return controller->acquisition_config
+        .channels[channel].bandwidth_limit;
 }
 
 
@@ -416,29 +485,30 @@ void controller_single(
 
 void controller_set_trigger_level(
     controller_t *controller,
-    unsigned level)
+    double voltage)
 {
-    if (!controller || level > HANTEK_TRIGGER_LEVEL_MAX)
+    if (!controller || !isfinite(voltage))
         return;
 
-    if (controller->acquisition_config.trigger.level_raw
-        == level)
+    if (controller->acquisition_config.trigger.level_volts
+        == voltage)
         return;
 
-    controller->acquisition_config.trigger.level_raw =
-        (uint8_t)level;
+    controller->acquisition_config.trigger.level_volts =
+       voltage;
 
+    update_trigger_display(controller);
     update_acquisition_config(controller);
 }
 
 
-uint8_t controller_get_trigger_level(
+double controller_get_trigger_level(
     const controller_t *controller)
 {
     if (!controller)
-        return 128;
+        return 0.0;
 
-    return controller->acquisition_config.trigger.level_raw;
+    return controller->acquisition_config.trigger.level_volts;
 }
 
 void controller_set_trigger_source(
@@ -454,8 +524,9 @@ void controller_set_trigger_source(
         return;
 
     controller->acquisition_config.trigger.source =
-        channel;
+       channel;
 
+    update_trigger_display(controller);
     update_acquisition_config(controller);
 }
 

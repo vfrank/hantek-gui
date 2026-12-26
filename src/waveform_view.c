@@ -22,13 +22,16 @@ typedef struct {
 typedef enum {
     DRAG_NONE = 0,
     DRAG_TRIGGER,
-    DRAG_CHANNEL
+    DRAG_CHANNEL,
+    DRAG_TRIGGER_LEVEL
 
 } waveform_drag_type_t;
 
 typedef struct {
     waveform_data_t data;
     waveform_display_t display;
+    unsigned trigger_channel;
+    double trigger_level_volts;
 
     waveform_position_callback_t position_callback;
     void *position_callback_data;
@@ -40,6 +43,12 @@ typedef struct {
 
     unsigned drag_channel;
 
+    waveform_trigger_level_callback_t
+       trigger_level_callback;
+
+    void *trigger_level_callback_data;
+
+    double drag_start_volts_per_div;
     double drag_start_position;
     double drag_plot_width;
     double drag_plot_height;
@@ -54,6 +63,11 @@ static const double channel_colors
     {0.9, 0.3, 0.7},  /* CH3: Magenta */
     {0.3, 0.9, 0.4}   /* CH4: Green   */
 };
+
+static double voltage_to_y(
+    const plot_area_t *area,
+    const waveform_channel_display_t *display,
+    double voltage);
 
 static waveform_view_state_t *get_state(
     GtkWidget *widget)
@@ -150,6 +164,63 @@ static int channel_hit_test(
     return best_channel;
 }
 
+static bool trigger_level_hit_test(
+    GtkWidget *widget,
+    waveform_view_state_t *state,
+    double x,
+    double y)
+{
+    unsigned ch = state->trigger_channel;
+
+    if (ch >= WAVEFORM_MAX_CHANNELS)
+        return false;
+
+    const waveform_channel_display_t *cfg =
+        &state->display.channels[ch];
+
+    if (!cfg->visible ||
+        !isfinite(cfg->volts_per_div) ||
+        cfg->volts_per_div <= 0.0)
+        return false;
+
+    plot_area_t area = {
+        .x = DISPLAY_MARGIN,
+        .y = DISPLAY_MARGIN,
+
+        .width =
+            gtk_widget_get_width(widget) -
+            2.0 * DISPLAY_MARGIN,
+
+        .height =
+            gtk_widget_get_height(widget) -
+            2.0 * DISPLAY_MARGIN
+    };
+
+    if (area.width <= 0.0 ||
+        area.height <= 0.0)
+        return false;
+
+    double marker_x =
+        area.x + area.width;
+
+    double marker_y =
+        voltage_to_y(
+            &area,
+            cfg,
+            state->trigger_level_volts);
+
+    if (!isfinite(marker_y))
+       return false;
+
+    marker_y = CLAMP(
+          marker_y,
+          area.y,
+          area.y + area.height);
+
+    return
+        fabs(x - marker_x) <= CHANNEL_HIT_WIDTH &&
+        fabs(y - marker_y) <= CHANNEL_HIT_HEIGHT;
+}
 
 static void on_drag_begin(
     GtkGestureDrag *gesture,
@@ -192,6 +263,57 @@ static void on_drag_begin(
             widget, "ew-resize");
 
         goto claimed;
+    }
+
+    /* Check trigger level marker. */
+
+    if (trigger_level_hit_test(
+             widget, state, start_x, start_y)) {
+
+       state->drag_type = DRAG_TRIGGER_LEVEL;
+
+       state->drag_channel =
+          state->trigger_channel;
+
+       const waveform_channel_display_t *cfg =
+          &state->display.channels[
+          state->drag_channel];
+
+       double min_voltage =
+          (-VERTICAL_DIVISIONS / 2.0 -
+           cfg->zero_position_div) *
+          cfg->volts_per_div;
+
+       double max_voltage =
+          (VERTICAL_DIVISIONS / 2.0 -
+           cfg->zero_position_div) *
+          cfg->volts_per_div;
+
+       state->drag_start_position = CLAMP(
+             state->trigger_level_volts,
+             min_voltage,
+             max_voltage);
+
+       state->drag_start_volts_per_div =
+          cfg->volts_per_div;
+
+       /* Apply the visible boundary voltage. */
+
+       if (state->trigger_level_callback &&
+             state->drag_start_position !=
+             state->trigger_level_volts) {
+
+          state->trigger_level_callback(
+                state->drag_start_position,
+                state->trigger_level_callback_data);
+       }
+
+       gtk_widget_set_cursor_from_name(
+             widget, "ns-resize");
+
+       gtk_widget_queue_draw(widget);
+
+       goto claimed;
     }
 
     /* Check vertical channel markers. */
@@ -296,6 +418,50 @@ static void on_drag_update(
         break;
     }
 
+    case DRAG_TRIGGER_LEVEL: {
+
+        if (state->drag_channel !=
+            state->trigger_channel)
+            break;
+
+        double delta_div =
+            -offset_y * VERTICAL_DIVISIONS /
+            state->drag_plot_height;
+
+        double voltage =
+            state->drag_start_position +
+            delta_div *
+            state->drag_start_volts_per_div;
+
+        const waveform_channel_display_t *cfg =
+            &state->display.channels[
+                state->drag_channel];
+
+        double min_voltage =
+            (-VERTICAL_DIVISIONS / 2.0 -
+             cfg->zero_position_div) *
+            cfg->volts_per_div;
+
+        double max_voltage =
+            (VERTICAL_DIVISIONS / 2.0 -
+             cfg->zero_position_div) *
+            cfg->volts_per_div;
+
+        voltage = CLAMP(
+            voltage,
+            min_voltage,
+            max_voltage);
+
+        if (state->trigger_level_callback) {
+
+            state->trigger_level_callback(
+                voltage,
+                state->trigger_level_callback_data);
+        }
+
+        break;
+    }
+
     case DRAG_NONE:
         break;
     }
@@ -324,6 +490,8 @@ static void on_drag_end(
 
     gtk_widget_set_cursor_from_name(
         widget, NULL);
+
+    gtk_widget_queue_draw(widget);
 }
 
 static void on_pointer_motion(
@@ -345,7 +513,9 @@ static void on_pointer_motion(
 
         cursor = "ew-resize";
 
-    } else if (state->drag_type == DRAG_CHANNEL) {
+    } else if (
+          state->drag_type == DRAG_CHANNEL ||
+          state->drag_type == DRAG_TRIGGER_LEVEL) {
 
         cursor = "ns-resize";
 
@@ -358,6 +528,10 @@ static void on_pointer_motion(
                    widget, state, x, y) >= 0) {
 
         cursor = "ns-resize";
+    } else if (trigger_level_hit_test(
+               widget, state, x, y)) {
+
+       cursor = "ns-resize";
     }
 
     gtk_widget_set_cursor_from_name(
@@ -401,6 +575,8 @@ static void on_drag_cancel(
 
     gtk_widget_set_cursor_from_name(
         widget, NULL);
+
+    gtk_widget_queue_draw(widget);
 }
 
 static void draw_graticule(
@@ -568,6 +744,156 @@ static void draw_zero_markers(
     }
 }
 
+static void draw_trigger_level_marker(
+    cairo_t *cr,
+    const plot_area_t *area,
+    const waveform_view_state_t *state)
+{
+    unsigned ch = state->trigger_channel;
+
+    if (ch >= WAVEFORM_MAX_CHANNELS)
+        return;
+
+    const waveform_channel_display_t *cfg =
+        &state->display.channels[ch];
+
+    if (!cfg->visible ||
+        !isfinite(cfg->volts_per_div) ||
+        cfg->volts_per_div <= 0.0)
+        return;
+
+    double y = voltage_to_y(
+        area,
+        cfg,
+        state->trigger_level_volts);
+
+    if (!isfinite(y))
+        return;
+
+    y = CLAMP(
+          y,
+          area->y,
+          area->y + area->height);
+
+    double x = area->x + area->width;
+
+    cairo_set_source_rgb(
+        cr,
+        channel_colors[ch][0],
+        channel_colors[ch][1],
+        channel_colors[ch][2]);
+
+    cairo_move_to(cr, x, y);
+
+    cairo_line_to(
+        cr, x + 8.0, y - 5.0);
+
+    cairo_line_to(
+        cr, x + 8.0, y + 5.0);
+
+    cairo_close_path(cr);
+
+    cairo_fill(cr);
+
+    if (state->drag_type == DRAG_TRIGGER_LEVEL) {
+
+       cairo_save(cr);
+
+       const double dashes[] = {5.0, 4.0};
+
+       cairo_set_dash(cr, dashes, 2, 0.0);
+
+       cairo_set_line_width(cr, 1.0);
+
+       cairo_set_source_rgba(
+             cr,
+             channel_colors[ch][0],
+             channel_colors[ch][1],
+             channel_colors[ch][2],
+             0.7);
+
+       cairo_move_to(cr, area->x, y);
+       cairo_line_to(cr, x, y);
+
+       cairo_stroke(cr);
+
+       cairo_restore(cr);
+    }
+
+    /* Trigger voltage readout. */
+
+    char label[32];
+
+    double voltage = state->trigger_level_volts;
+
+    if (fabs(voltage) < 1.0) {
+
+       g_snprintf(
+             label, sizeof(label),
+             "T %.1f mV",
+             voltage * 1000.0);
+
+    } else {
+
+       g_snprintf(
+             label, sizeof(label),
+             "T %.3f V",
+             voltage);
+    }
+
+    cairo_save(cr);
+
+    cairo_select_font_face(
+          cr,
+          "Sans",
+          CAIRO_FONT_SLANT_NORMAL,
+          CAIRO_FONT_WEIGHT_NORMAL);
+
+    cairo_set_font_size(cr, 12.0);
+
+    cairo_text_extents_t extents;
+
+    cairo_text_extents(cr, label, &extents);
+
+    double text_x =
+       x - extents.width -
+       extents.x_bearing - 6.0;
+
+    double text_y = y - 8.0;
+
+    /* Keep text inside the plot. */
+
+    if (text_y + extents.y_bearing < area->y)
+       text_y = y + 18.0;
+
+    /* Draw background for readability. */
+
+    cairo_set_source_rgb(cr, 0.03, 0.05, 0.07);
+
+    cairo_rectangle(
+          cr,
+          text_x + extents.x_bearing - 3.0,
+          text_y + extents.y_bearing - 2.0,
+          extents.width + 6.0,
+          extents.height + 4.0);
+
+    cairo_fill(cr);
+
+    /* Draw voltage text. */
+
+    cairo_set_source_rgb(
+          cr,
+          channel_colors[ch][0],
+          channel_colors[ch][1],
+          channel_colors[ch][2]);
+
+    cairo_move_to(cr, text_x, text_y);
+
+    cairo_show_text(cr, label);
+
+    cairo_restore(cr);
+}
+
 static void draw_trigger_marker(
     cairo_t *cr,
     const plot_area_t *area,
@@ -727,6 +1053,8 @@ static void on_draw(
     draw_zero_markers(cr, &area, state);
 
     draw_trigger_marker(cr, &area, state);
+
+    draw_trigger_level_marker(cr, &area, state);
 }
 
 GtkWidget *waveform_view_new(void)
@@ -886,3 +1214,40 @@ void waveform_view_set_vertical_callback(
     state->vertical_callback = callback;
     state->vertical_callback_data = user_data;
 }
+
+void waveform_view_set_trigger_level(
+    GtkWidget *widget,
+    unsigned channel,
+    double voltage)
+{
+    waveform_view_state_t *state =
+        get_state(widget);
+
+    if (!state ||
+        channel >= WAVEFORM_MAX_CHANNELS ||
+        !isfinite(voltage))
+        return;
+
+    state->trigger_channel = channel;
+    state->trigger_level_volts = voltage;
+
+    gtk_widget_queue_draw(widget);
+}
+
+void waveform_view_set_trigger_level_callback(
+    GtkWidget *widget,
+    waveform_trigger_level_callback_t callback,
+    void *user_data)
+{
+    waveform_view_state_t *state =
+        get_state(widget);
+
+    if (!state)
+        return;
+
+    state->trigger_level_callback = callback;
+
+    state->trigger_level_callback_data =
+        user_data;
+}
+

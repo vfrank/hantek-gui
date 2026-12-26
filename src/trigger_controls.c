@@ -1,6 +1,5 @@
 
 #include "trigger_controls.h"
-#include "hantek.h"
 
 
 static void on_source_changed(
@@ -50,18 +49,6 @@ static void on_sweep_changed(
 
     controller_set_trigger_sweep(
         user_data, sweep);
-}
-
-
-static void on_level_changed(
-    GtkSpinButton *spin,
-    gpointer user_data)
-{
-    unsigned level = (unsigned)
-        gtk_spin_button_get_value_as_int(spin);
-
-    controller_set_trigger_level(
-        user_data, level);
 }
 
 
@@ -228,37 +215,6 @@ GtkWidget *trigger_controls_new(
         controller);
 
     gtk_box_append(GTK_BOX(box), slope);
-
-    /* Temporary raw trigger level. */
-
-    append_label(box, "Raw level");
-
-    GtkWidget *spin =
-        gtk_spin_button_new_with_range(
-            0.0,
-            (double)HANTEK_TRIGGER_LEVEL_MAX,
-            1.0);
-
-    gtk_spin_button_set_digits(
-        GTK_SPIN_BUTTON(spin), 0);
-
-    gtk_spin_button_set_numeric(
-        GTK_SPIN_BUTTON(spin), TRUE);
-
-    gtk_spin_button_set_value(
-        GTK_SPIN_BUTTON(spin),
-        config.level_raw);
-
-    gtk_widget_set_tooltip_text(
-        spin, "Raw hardware trigger level");
-
-    gtk_box_append(GTK_BOX(box), spin);
-
-    g_signal_connect(
-        spin,
-        "value-changed",
-        G_CALLBACK(on_level_changed),
-        controller);
 
     return frame;
 }

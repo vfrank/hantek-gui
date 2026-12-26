@@ -31,6 +31,15 @@ void controller_set_channel_position(
     unsigned channel,
     double position_div);
 
+void controller_set_channel_bandwidth_limit(
+    controller_t *controller,
+    unsigned channel,
+    bool enabled);
+
+bool controller_get_channel_bandwidth_limit(
+    const controller_t *controller,
+    unsigned channel);
+
 void controller_set_timebase(
     controller_t *controller,
     double seconds_per_div);
@@ -54,9 +63,9 @@ void controller_single(
 
 void controller_set_trigger_level(
     controller_t *controller,
-    unsigned level);
+    double voltage);
 
-uint8_t controller_get_trigger_level(
+double controller_get_trigger_level(
     const controller_t *controller);
 
 void controller_set_trigger_source(
