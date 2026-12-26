@@ -6,6 +6,7 @@
 #include "controller.h"
 #include "channel_controls.h"
 #include "timebase_controls.h"
+#include "trigger_controls.h"
 
 static void destroy_controller(gpointer data)
 {
@@ -337,6 +338,17 @@ static void on_activate(
             timebase);
     }
 
+    /* Trigger controls. */
+
+    GtkWidget *trigger =
+        trigger_controls_new(controller);
+
+    if (trigger) {
+
+        gtk_box_append(
+            GTK_BOX(controls),
+            trigger);
+    }
     /* Channel controls. */
 
     for (unsigned ch = 0;

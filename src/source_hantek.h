@@ -13,6 +13,7 @@ typedef struct {
 
     bool configured;
     bool channels_enabled;
+    uint32_t capture_timeout_ms;
 
     uint8_t raw_buffer[HANTEK_MAX_FRAME_BYTES];
 

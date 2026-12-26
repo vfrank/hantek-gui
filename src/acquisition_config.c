@@ -38,15 +38,15 @@ void acquisition_config_init(
     config->trigger.source = 0;
 
     config->trigger.level_volts = 0.0;
+    config->trigger.level_raw = 128;
 
-    config->trigger.horizontal_position_div =
-        5.0;
+    config->trigger.horizontal_position_div = 5.0;
 
     config->trigger.slope =
-        ACQUISITION_TRIGGER_RISING;
+       ACQUISITION_TRIGGER_RISING;
 
     config->trigger.sweep =
-        ACQUISITION_TRIGGER_AUTO;
+       ACQUISITION_TRIGGER_AUTO;
 }
 
 

@@ -74,6 +74,7 @@ add_executable(hantek-gui
     src/acquisition_config.c
     src/source_simulator.c
     src/source_hantek.c
+    src/trigger_controls.c
 )
 
 target_link_libraries(

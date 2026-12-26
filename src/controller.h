@@ -5,6 +5,7 @@
 #include <stdbool.h>
 
 #include "waveform_data.h"
+#include "acquisition_config.h"
 
 typedef struct controller controller_t;
 
@@ -50,4 +51,28 @@ void controller_stop(
 
 void controller_single(
     controller_t *controller);
+
+void controller_set_trigger_level(
+    controller_t *controller,
+    unsigned level);
+
+uint8_t controller_get_trigger_level(
+    const controller_t *controller);
+
+void controller_set_trigger_source(
+    controller_t *controller,
+    unsigned channel);
+
+void controller_set_trigger_slope(
+    controller_t *controller,
+    acquisition_trigger_slope_t slope);
+
+void controller_set_trigger_sweep(
+    controller_t *controller,
+    acquisition_trigger_sweep_t sweep);
+
+bool controller_get_trigger_config(
+    const controller_t *controller,
+    acquisition_trigger_config_t *config);
+
 #endif

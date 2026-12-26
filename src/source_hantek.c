@@ -3,7 +3,10 @@
 #include <math.h>
 #include <glib.h>
 
+#include "hantek.h"
 #include "hantek_error.h"
+
+#define HANTEK_TIMEOUT_MARGIN_MS 2000u
 
 
 static const double vdiv_values[] = {
@@ -194,6 +197,23 @@ static void source_close(void *context)
     source->channels_enabled = false;
 }
 
+static uint32_t calculate_capture_timeout_ms(
+    const hantek_config_t *config)
+{
+    double interval_ns =
+        hantek_config_sample_interval_ns(config);
+
+    double capture_ms =
+        interval_ns *
+        config->buffer_len / 1e6;
+
+    double timeout_ms =
+        2.0 * capture_ms +
+        HANTEK_TIMEOUT_MARGIN_MS;
+
+    return (uint32_t)ceil(timeout_ms);
+}
+
 static int source_configure(
     void *context,
     const acquisition_config_t *config)
@@ -250,7 +270,7 @@ static int source_configure(
          * Display positioning is independent.
          */
 
-        hw.channels[ch].position = 160;
+        hw.channels[ch].position = 169;
 
         if (c->enabled) {
 
@@ -291,12 +311,7 @@ static int source_configure(
     hw.trigger.source =
         (uint8_t)trigger_source;
 
-    /*
-     * Initial integration uses a
-     * fixed trigger ADC code.
-     */
-
-    hw.trigger.level = 128;
+    hw.trigger.level = config->trigger.level_raw;
 
     hw.trigger.slope =
         config->trigger.slope ==
@@ -315,11 +330,18 @@ static int source_configure(
         10.0;
 
     result = hantek_configure(
-        source->device,
-        &hw);
+          source->device,
+          &hw);
 
     if (result != HANTEK_OK)
-        return translate_error(result);
+       return translate_error(result);
+
+    source->capture_timeout_ms =
+       calculate_capture_timeout_ms(&hw);
+
+    g_message(
+          "Hantek capture timeout: %u ms",
+          (unsigned)source->capture_timeout_ms);
 
     source->configured = true;
 
@@ -353,6 +375,9 @@ static int source_capture(
 
     hantek_frame_t raw;
 
+    if (timeout_ms < source->capture_timeout_ms)
+       timeout_ms = source->capture_timeout_ms;
+
     int result = hantek_capture(
         source->device,
         source->raw_buffer,
@@ -360,23 +385,43 @@ static int source_capture(
         timeout_ms,
         &raw);
 
-    if (result != HANTEK_OK)
-        return translate_error(result);
+    if (result == HANTEK_ERR_TIMEOUT &&
+          !hantek_recovery_required(source->device)) {
 
-    //// -- histogram output code
-
-    unsigned histogram[256] = {0};
-
-    for (size_t i = 0; i < raw.data_len; i++)
-       histogram[raw.data[i]]++;
-
-    for (unsigned i = 0; i < 256; i++) {
-
-       g_print("ADC %3u: %u samples\n",
-             i, histogram[i]);
+       return ACQUISITION_ERR_TIMEOUT;
     }
 
-    //// -- histogram output code end
+    if (result != HANTEK_OK)
+       return translate_error(result);
+
+    // debug code
+    uint8_t min = 255;
+    uint8_t max = 0;
+
+    for (uint32_t i = 0; i < raw.sample_count; i++) {
+
+       uint8_t sample;
+
+       if (hantek_frame_get_sample(
+                &raw, 0, i, &sample) != HANTEK_OK)
+          continue;
+
+       if (sample < min)
+          min = sample;
+
+       if (sample > max)
+          max = sample;
+    }
+
+    g_print(
+          "ADC: min=%u max=%u middle=%u "
+          "triggered=%u trigger_sample=%u\n",
+          (unsigned)min,
+          (unsigned)max,
+          ((unsigned)min + max) / 2u,
+          (unsigned)raw.triggered,
+          (unsigned)raw.trigger_sample);
+    // debug code end
 
     if (raw.sample_count == 0 ||
         raw.sample_count >

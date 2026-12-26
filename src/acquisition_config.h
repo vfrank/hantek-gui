@@ -2,6 +2,7 @@
 #define ACQUISITION_CONFIG_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "waveform_data.h"
 
@@ -46,6 +47,8 @@ typedef struct {
     double level_volts;
 
     double horizontal_position_div;
+
+    uint8_t level_raw;
 
     acquisition_trigger_slope_t slope;
 

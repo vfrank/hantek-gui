@@ -8,6 +8,7 @@
 #include "source_hantek.h"
 
 #include <math.h>
+#include <stdint.h>
 
 struct controller {
 
@@ -411,4 +412,106 @@ void controller_single(
     acquisition_worker_set_mode(
         controller->worker,
         ACQUISITION_SINGLE);
+}
+
+void controller_set_trigger_level(
+    controller_t *controller,
+    unsigned level)
+{
+    if (!controller || level > HANTEK_TRIGGER_LEVEL_MAX)
+        return;
+
+    if (controller->acquisition_config.trigger.level_raw
+        == level)
+        return;
+
+    controller->acquisition_config.trigger.level_raw =
+        (uint8_t)level;
+
+    update_acquisition_config(controller);
+}
+
+
+uint8_t controller_get_trigger_level(
+    const controller_t *controller)
+{
+    if (!controller)
+        return 128;
+
+    return controller->acquisition_config.trigger.level_raw;
+}
+
+void controller_set_trigger_source(
+    controller_t *controller,
+    unsigned channel)
+{
+    if (!controller ||
+        channel >= WAVEFORM_MAX_CHANNELS)
+        return;
+
+    if (controller->acquisition_config.trigger.source
+        == channel)
+        return;
+
+    controller->acquisition_config.trigger.source =
+        channel;
+
+    update_acquisition_config(controller);
+}
+
+
+void controller_set_trigger_slope(
+    controller_t *controller,
+    acquisition_trigger_slope_t slope)
+{
+    if (!controller)
+        return;
+
+    if (slope != ACQUISITION_TRIGGER_RISING &&
+        slope != ACQUISITION_TRIGGER_FALLING)
+        return;
+
+    if (controller->acquisition_config.trigger.slope
+        == slope)
+        return;
+
+    controller->acquisition_config.trigger.slope =
+        slope;
+
+    update_acquisition_config(controller);
+}
+
+
+void controller_set_trigger_sweep(
+    controller_t *controller,
+    acquisition_trigger_sweep_t sweep)
+{
+    if (!controller)
+        return;
+
+    if (sweep != ACQUISITION_TRIGGER_AUTO &&
+        sweep != ACQUISITION_TRIGGER_NORMAL)
+        return;
+
+    if (controller->acquisition_config.trigger.sweep
+        == sweep)
+        return;
+
+    controller->acquisition_config.trigger.sweep =
+        sweep;
+
+    update_acquisition_config(controller);
+}
+
+
+bool controller_get_trigger_config(
+    const controller_t *controller,
+    acquisition_trigger_config_t *config)
+{
+    if (!controller || !config)
+        return false;
+
+    *config = controller->acquisition_config.trigger;
+
+    return true;
 }
