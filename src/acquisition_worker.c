@@ -32,8 +32,30 @@ struct acquisition_worker {
 
     acquisition_calibration_status_t calibration;
 
+    acquisition_zero_status_t zero_status;
+
     waveform_data_t frame;
 };
+
+
+/* Called only on the worker thread, without holding the mutex. */
+static acquisition_zero_status_t read_zero_status(
+    acquisition_worker_t *worker, bool opened, bool unsaved)
+{
+    acquisition_zero_status_t status = {0};
+
+    if (opened && worker->source.ops->get_zero_status &&
+        worker->source.ops->get_zero_status(
+            worker->source.context, &status)) {
+
+        status.available = true;
+        status.unsaved = unsaved;
+
+        return status;
+    }
+
+    return (acquisition_zero_status_t){0};
+}
 
 
 /* Requires worker->mutex. */
@@ -64,6 +86,8 @@ static void worker_calibrate(
     acquisition_calibration_status_t status = worker->calibration;
     status.state = ACQUISITION_CALIBRATION_RUNNING;
     worker->calibration = status;
+
+    bool unsaved = *opened && worker->zero_status.unsaved;
 
     acquisition_config_t config = worker->pending_config;
     uint64_t config_sequence = worker->config_sequence;
@@ -117,8 +141,15 @@ static void worker_calibrate(
         ? ACQUISITION_CALIBRATION_SUCCEEDED
         : ACQUISITION_CALIBRATION_FAILED;
 
+    if (status.result.committed)
+        unsaved = !status.result.saved;
+
+    acquisition_zero_status_t zero_status =
+        read_zero_status(worker, *opened, unsaved);
+
     g_mutex_lock(&worker->mutex);
 
+    worker->zero_status = zero_status;
     worker->calibration = status;
 
     worker->last_error =
@@ -202,6 +233,13 @@ static gpointer worker_thread(
 
                 opened = true;
                 configured = false;
+
+                acquisition_zero_status_t zero_status =
+                    read_zero_status(worker, true, false);
+
+                g_mutex_lock(&worker->mutex);
+                worker->zero_status = zero_status;
+                g_mutex_unlock(&worker->mutex);
             }
         }
 
@@ -272,6 +310,9 @@ static gpointer worker_thread(
         }
 
         g_mutex_lock(&worker->mutex);
+
+        if (!opened)
+            worker->zero_status = (acquisition_zero_status_t){0};
 
         if (worker->shutdown_requested)
             break;
@@ -362,6 +403,10 @@ static gpointer worker_thread(
 
     if (opened)
         ops->close(context);
+
+    g_mutex_lock(&worker->mutex);
+    worker->zero_status = (acquisition_zero_status_t){0};
+    g_mutex_unlock(&worker->mutex);
 
     return NULL;
 }
@@ -689,6 +734,21 @@ bool acquisition_worker_get_calibration_status(
 
     g_mutex_lock(&worker->mutex);
     *status = worker->calibration;
+    g_mutex_unlock(&worker->mutex);
+
+    return true;
+}
+
+
+bool acquisition_worker_get_zero_status(
+    acquisition_worker_t *worker,
+    acquisition_zero_status_t *status)
+{
+    if (!worker || !status)
+        return false;
+
+    g_mutex_lock(&worker->mutex);
+    *status = worker->zero_status;
     g_mutex_unlock(&worker->mutex);
 
     return true;

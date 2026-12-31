@@ -30,6 +30,7 @@ static int mock_open(void *context)
     if (mock->opened)
         return ACQUISITION_ERR_INVALID_STATE;
 
+    mock->zero_count = mock->saved_zero_count;
     mock->opened = true;
     mock->configured = false;
 
@@ -161,14 +162,49 @@ static int mock_calibrate(
 
     result->committed = true;
 
+    if (kind == ACQUISITION_CALIBRATION_FULL)
+        mock->zero_count = 288;
+    else if (mock->zero_count == 0)
+        mock->zero_count = 48;
+
     error = atomic_int_exchange(
         &mock->next_save_error, ACQUISITION_OK);
 
     if (error != ACQUISITION_OK)
         return error;
 
+    mock->saved_zero_count = mock->zero_count;
     result->saved = true;
     return ACQUISITION_OK;
+}
+
+
+static bool mock_get_zero_status(
+    void *context, acquisition_zero_status_t *status)
+{
+    source_mock_t *mock = context;
+
+    if (!mock->opened || !status)
+        return false;
+
+    *status = (acquisition_zero_status_t){
+        .valid_coefficients = mock->zero_count,
+        .total_coefficients = 288,
+        .timestamp = mock->zero_count ? 123456789 : 0
+    };
+
+    if (mock->zero_count == 288) {
+
+        for (unsigned m = 0; m < 3; m++)
+            for (unsigned bw = 0; bw < 2; bw++)
+                status->valid_by_mode_bw[m][bw] = 48;
+
+    } else if (mock->zero_count == 48) {
+
+        status->valid_by_mode_bw[2][0] = 48;
+    }
+
+    return true;
 }
 
 
@@ -179,7 +215,8 @@ static const acquisition_source_ops_t mock_ops = {
     .configure = mock_configure,
     .capture = mock_capture,
 
-    .calibrate = mock_calibrate
+    .calibrate = mock_calibrate,
+    .get_zero_status = mock_get_zero_status
 };
 
 

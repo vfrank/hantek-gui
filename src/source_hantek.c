@@ -806,6 +806,38 @@ done:
 }
 
 
+static bool source_get_zero_status(
+    void *context, acquisition_zero_status_t *status)
+{
+    source_hantek_t *source = context;
+
+    if (!source || !source->device || !status)
+        return false;
+
+    hantek_zero_status_t raw;
+
+    if (hantek_zero_get_status(source->device, &raw) != HANTEK_OK)
+        return false;
+
+    _Static_assert(HANTEK_ADC_MODE_COUNT == 3 &&
+                   HANTEK_BW_MODE_COUNT == 2,
+                   "Unexpected calibration coverage dimensions");
+
+    *status = (acquisition_zero_status_t){
+        .valid_coefficients = raw.valid_coefficients,
+        .total_coefficients = raw.total_coefficients,
+        .timestamp = raw.timestamp
+    };
+
+    for (unsigned m = 0; m < HANTEK_ADC_MODE_COUNT; m++)
+        for (unsigned bw = 0; bw < HANTEK_BW_MODE_COUNT; bw++)
+            status->valid_by_mode_bw[m][bw] =
+                raw.valid_by_mode_bw[m][bw];
+
+    return true;
+}
+
+
 static const acquisition_source_ops_t hantek_ops = {
 
     .open = source_open,
@@ -816,7 +848,8 @@ static const acquisition_source_ops_t hantek_ops = {
 
     .capture = source_capture,
 
-    .calibrate = source_calibrate
+    .calibrate = source_calibrate,
+    .get_zero_status = source_get_zero_status
 };
 
 

@@ -15,6 +15,9 @@ struct controller {
     GtkWidget *waveform;
 
     GtkLabel *status_label;
+    GtkButton *calibration_button;
+    acquisition_zero_status_t displayed_zero_status;
+    bool zero_status_displayed;
 
     acquisition_status_t displayed_status;
 
@@ -105,6 +108,109 @@ static void update_acquisition_status(
         markup);
 }
 
+static bool zero_status_equal(
+    const acquisition_zero_status_t *a,
+    const acquisition_zero_status_t *b)
+{
+    if (a->available != b->available ||
+        a->unsaved != b->unsaved ||
+        a->valid_coefficients != b->valid_coefficients ||
+        a->total_coefficients != b->total_coefficients ||
+        a->timestamp != b->timestamp)
+        return false;
+
+    for (unsigned m = 0; m < 3; m++)
+        for (unsigned bw = 0; bw < 2; bw++)
+            if (a->valid_by_mode_bw[m][bw] != b->valid_by_mode_bw[m][bw])
+                return false;
+
+    return true;
+}
+
+
+static void update_zero_status(controller_t *controller)
+{
+    if (!controller->calibration_button)
+        return;
+
+    acquisition_zero_status_t status;
+
+    if (!acquisition_worker_get_zero_status(controller->worker, &status))
+        return;
+
+    if (controller->zero_status_displayed &&
+        zero_status_equal(&status, &controller->displayed_zero_status))
+        return;
+
+    controller->displayed_zero_status = status;
+    controller->zero_status_displayed = true;
+
+    GtkWidget *button = GTK_WIDGET(controller->calibration_button);
+
+    gtk_widget_remove_css_class(button, "success");
+    gtk_widget_remove_css_class(button, "warning");
+
+    if (!status.available) {
+
+        gtk_button_set_label(controller->calibration_button, "Cal: —");
+        gtk_widget_set_tooltip_text(button,
+            "Calibration status unavailable until the device opens.\n"
+            "Click to open zero calibration.");
+        return;
+    }
+
+    gtk_widget_add_css_class(button,
+        !status.unsaved &&
+        status.valid_coefficients == status.total_coefficients
+        ? "success" : "warning");
+
+    gchar *label = g_strdup_printf("Cal: %u/%u%s",
+        status.valid_coefficients, status.total_coefficients,
+        status.unsaved ? "*" : "");
+
+    gtk_button_set_label(controller->calibration_button, label);
+    g_free(label);
+
+    const char *coverage =
+        status.valid_coefficients == 0 ? "No runtime zero calibration" :
+        status.valid_coefficients == status.total_coefficients
+            ? "Full runtime zero calibration"
+            : "Partial runtime zero calibration";
+
+    GString *tip = g_string_new(coverage);
+
+    g_string_append_printf(tip,
+        "\nADC mode 1: BW OFF %u, ON %u"
+        "\nADC mode 2: BW OFF %u, ON %u"
+        "\nADC mode 4: BW OFF %u, ON %u",
+        status.valid_by_mode_bw[0][0], status.valid_by_mode_bw[0][1],
+        status.valid_by_mode_bw[1][0], status.valid_by_mode_bw[1][1],
+        status.valid_by_mode_bw[2][0], status.valid_by_mode_bw[2][1]);
+
+    if (status.timestamp > 0) {
+
+        GDateTime *date = g_date_time_new_from_unix_local(status.timestamp);
+
+        if (date) {
+            gchar *formatted = g_date_time_format(date, "%Y-%m-%d %H:%M:%S");
+            if (formatted)
+                g_string_append_printf(tip, "\nStored table timestamp: %s",
+                                       formatted);
+            g_free(formatted);
+            g_date_time_unref(date);
+        }
+    }
+
+    if (status.unsaved)
+        g_string_append(tip, "\n* Active corrections have not been saved.");
+
+    g_string_append(tip, "\nClick to open zero calibration.");
+
+    gtk_widget_set_tooltip_text(button, tip->str);
+    g_string_free(tip, TRUE);
+}
+
+
 static void update_display(
     controller_t *controller)
 {
@@ -181,6 +287,7 @@ static gboolean on_refresh_timer(
     }
 
     update_acquisition_status(controller);
+    update_zero_status(controller);
 
     return G_SOURCE_CONTINUE;
 }
@@ -368,6 +475,8 @@ void controller_destroy(
     }
     g_clear_object(
           &controller->status_label);
+    g_clear_object(
+          &controller->calibration_button);
 
     /* Disconnect waveform callbacks. */
 
@@ -682,6 +791,19 @@ void controller_set_status_label(
         (acquisition_status_t)-1;
 
     update_acquisition_status(controller);
+}
+
+
+void controller_set_calibration_button(
+    controller_t *controller, GtkButton *button)
+{
+    if (!controller)
+        return;
+
+    g_set_object(&controller->calibration_button, button);
+    controller->zero_status_displayed = false;
+
+    update_zero_status(controller);
 }
 
 

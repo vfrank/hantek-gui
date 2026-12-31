@@ -41,6 +41,19 @@ typedef struct {
 } acquisition_calibration_result_t;
 
 
+/* Runtime zero table snapshot, independent of libhantek.
+ * Mode index: 0 = 1, 1 = 2, 2 = 4; BW index: 0 = OFF, 1 = ON.
+ */
+typedef struct {
+    bool available;
+    bool unsaved;
+    unsigned valid_coefficients;
+    unsigned total_coefficients;
+    unsigned valid_by_mode_bw[3][2];
+    int64_t timestamp;
+} acquisition_zero_status_t;
+
+
 typedef struct {
 
     int (*open)(
@@ -68,6 +81,14 @@ typedef struct {
         void *context,
         acquisition_calibration_kind_t kind,
         acquisition_calibration_result_t *result);
+
+    /* Optional, read-only, worker thread only, after open/calibration.
+     * Return true and fill coverage/timestamp when available.
+     * The worker owns the available and unsaved flags.
+     */
+    bool (*get_zero_status)(
+        void *context,
+        acquisition_zero_status_t *status);
 
 } acquisition_source_ops_t;
 

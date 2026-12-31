@@ -24,6 +24,10 @@ typedef struct {
     gint next_save_error;
     gint next_calibration_recovery;
 
+    /* Worker-owned runtime/persisted mock calibration coverage. */
+    unsigned zero_count;
+    unsigned saved_zero_count;
+
     bool opened;
     bool configured;
 

@@ -576,10 +576,9 @@ void calibration_dialog_install(
     if (!controller_supports_calibration(controller))
         return;
 
-    GtkWidget *button = gtk_button_new_with_label("Calibration…");
+    GtkWidget *button = gtk_button_new_with_label("Cal: —");
 
-    gtk_widget_set_tooltip_text(button,
-        "Quick or full zero-offset calibration");
+    controller_set_calibration_button(controller, GTK_BUTTON(button));
 
     gtk_header_bar_pack_end(header, button);
 

@@ -89,6 +89,10 @@ void controller_set_status_label(
     controller_t *controller,
     GtkLabel *label);
 
+void controller_set_calibration_button(
+    controller_t *controller,
+    GtkButton *button);
+
 acquisition_mode_t controller_get_acquisition_mode(
     const controller_t *controller);
 

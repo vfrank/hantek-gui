@@ -70,6 +70,13 @@ bool acquisition_worker_get_calibration_status(
     acquisition_worker_t *worker,
     acquisition_calibration_status_t *status);
 
+/* Thread-safe cached snapshot; never performs device I/O.
+ * Returns true for a valid query, even if status->available is false.
+ */
+bool acquisition_worker_get_zero_status(
+    acquisition_worker_t *worker,
+    acquisition_zero_status_t *status);
+
 acquisition_worker_t *acquisition_worker_create(
     waveform_mailbox_t *mailbox,
     const acquisition_source_t *source);

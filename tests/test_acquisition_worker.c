@@ -605,6 +605,91 @@ static void wait_for_calls(gint *counter, int count)
 }
 
 
+static void check_zero_status(
+    acquisition_worker_t *worker, bool available,
+    unsigned count, bool unsaved)
+{
+    acquisition_zero_status_t status;
+    g_assert_true(acquisition_worker_get_zero_status(worker, &status));
+    g_assert_cmpint(status.available, ==, available);
+    g_assert_cmpint(status.unsaved, ==, unsaved);
+    g_assert_cmpuint(status.valid_coefficients, ==, count);
+    g_assert_cmpuint(status.total_coefficients, ==, available ? 288 : 0);
+    g_assert_cmpint(status.timestamp, ==, count ? 123456789 : 0);
+
+    for (unsigned m = 0; m < 3; m++)
+        for (unsigned bw = 0; bw < 2; bw++)
+            g_assert_cmpuint(status.valid_by_mode_bw[m][bw], ==,
+                count == 288 || (count == 48 && m == 2 && bw == 0)
+                ? 48 : 0);
+}
+
+
+static void test_zero_status(
+    calibration_fixture_t *fixture, gconstpointer user_data)
+{
+    (void)user_data;
+    acquisition_worker_t *worker = fixture->worker;
+    source_mock_t *mock = &fixture->mock;
+
+    check_zero_status(worker, false, 0, false);
+    g_assert_false(acquisition_worker_get_zero_status(worker, NULL));
+
+    acquisition_worker_set_mode(worker, ACQUISITION_RUNNING);
+    wait_for_calls(&mock->capture_calls, 1);
+    check_zero_status(worker, true, 0, false);
+    acquisition_worker_set_mode(worker, ACQUISITION_STOPPED);
+
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_QUICK), ==, ACQUISITION_OK);
+    wait_for_calibration(fixture, ACQUISITION_CALIBRATION_SUCCEEDED);
+    check_zero_status(worker, true, 48, false);
+
+    g_atomic_int_set(&mock->next_save_error, ACQUISITION_ERR_IO);
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_FULL), ==, ACQUISITION_OK);
+    wait_for_calibration(fixture, ACQUISITION_CALIBRATION_FAILED);
+    check_zero_status(worker, true, 288, true);
+
+    /* A measurement failure must preserve the active unsaved table. */
+    g_atomic_int_set(&mock->next_calibration_error, ACQUISITION_ERR_TIMEOUT);
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_FULL), ==, ACQUISITION_OK);
+    wait_for_calibration(fixture, ACQUISITION_CALIBRATION_FAILED);
+    check_zero_status(worker, true, 288, true);
+
+    /* Closing the connection invalidates coverage. Reopen reloads only
+     * the saved quick table, not the unsaved full table. */
+    g_atomic_int_set(&mock->next_capture_error, ACQUISITION_ERR_DISCONNECTED);
+    int captures = g_atomic_int_get(&mock->capture_calls);
+    acquisition_worker_set_mode(worker, ACQUISITION_RUNNING);
+    wait_for_calls(&mock->capture_calls, captures + 1);
+    gint64 deadline = g_get_monotonic_time() + TEST_TIMEOUT_US;
+    while (acquisition_worker_get_status(worker) != ACQUISITION_STATUS_ERROR) {
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_usleep(1000);
+    }
+    check_zero_status(worker, false, 0, false);
+
+    acquisition_worker_set_mode(worker, ACQUISITION_RUNNING);
+    wait_for_calls(&mock->capture_calls, captures + 2);
+    check_zero_status(worker, true, 48, false);
+
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_FULL), ==, ACQUISITION_OK);
+    wait_for_calibration(fixture, ACQUISITION_CALIBRATION_SUCCEEDED);
+    check_zero_status(worker, true, 288, false);
+
+    acquisition_worker_stop(worker);
+    check_zero_status(worker, false, 0, false);
+    g_assert_true(acquisition_worker_start(worker));
+    captures = g_atomic_int_get(&mock->capture_calls);
+    acquisition_worker_set_mode(worker, ACQUISITION_RUNNING);
+    wait_for_calls(&mock->capture_calls, captures + 1);
+    check_zero_status(worker, true, 288, false);
+}
+
+
 static void test_calibration_success(
     calibration_fixture_t *fixture, gconstpointer user_data)
 {
@@ -907,6 +992,13 @@ int main(int argc, char **argv)
         calibration_fixture_t, NULL,
         calibration_setup,
         test_calibration_recovery,
+        calibration_teardown);
+
+    g_test_add(
+        "/acquisition/zero_status",
+        calibration_fixture_t, NULL,
+        calibration_setup,
+        test_zero_status,
         calibration_teardown);
 
     return g_test_run();
