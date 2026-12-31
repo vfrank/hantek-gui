@@ -68,6 +68,7 @@ add_executable(hantek-gui
     src/timebase_controls.c
     src/waveform_view.c
     src/waveform_data.c
+    src/waveform_measurements.c
     src/waveform_simulator.c
     src/waveform_mailbox.c
     src/acquisition_worker.c
@@ -201,4 +202,30 @@ set_tests_properties(
 
 target_sources(test_acquisition_worker
     PRIVATE tests/source_mock.c
+)
+
+add_executable(test_waveform_measurements
+    tests/test_waveform_measurements.c
+    src/waveform_measurements.c
+    src/waveform_data.c
+)
+
+target_include_directories(
+    test_waveform_measurements
+    PRIVATE src
+)
+
+target_link_libraries(
+    test_waveform_measurements
+    PRIVATE m
+)
+
+target_compile_options(
+    test_waveform_measurements
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME waveform_measurements
+    COMMAND test_waveform_measurements
 )
