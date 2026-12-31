@@ -69,6 +69,9 @@ add_executable(hantek-gui
     src/waveform_view.c
     src/waveform_data.c
     src/waveform_measurements.c
+    src/waveform_cursors.c
+    src/measurement_panel.c
+    src/measurement_format.c
     src/waveform_simulator.c
     src/waveform_mailbox.c
     src/acquisition_worker.c
@@ -228,4 +231,32 @@ target_compile_options(
 add_test(
     NAME waveform_measurements
     COMMAND test_waveform_measurements
+)
+
+
+add_executable(test_waveform_cursors
+    tests/test_waveform_cursors.c
+    src/measurement_format.c
+    src/waveform_cursors.c
+    src/waveform_data.c
+)
+
+target_include_directories(
+    test_waveform_cursors
+    PRIVATE src
+)
+
+target_link_libraries(
+    test_waveform_cursors
+    PRIVATE m
+)
+
+target_compile_options(
+    test_waveform_cursors
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME waveform_cursors
+    COMMAND test_waveform_cursors
 )

@@ -27,6 +27,12 @@ void controller_set_channel_scale(
     unsigned channel,
     double volts_per_div);
 
+/* Display-only. Does not change hardware gain or trigger ADC level. */
+bool controller_set_channel_probe_factor(
+    controller_t *controller,
+    unsigned channel,
+    unsigned factor);
+
 void controller_set_channel_position(
     controller_t *controller,
     unsigned channel,
@@ -40,6 +46,22 @@ void controller_set_channel_bandwidth_limit(
 bool controller_get_channel_bandwidth_limit(
     const controller_t *controller,
     unsigned channel);
+
+/* Display-only manual cursors. Voltage source is -1 when disabled.
+ * At most one visible channel can own the voltage cursor pair.
+ */
+void controller_set_time_cursors_enabled(
+    controller_t *controller, bool enabled);
+
+void controller_set_voltage_cursors_enabled(
+    controller_t *controller, unsigned channel, bool enabled);
+
+int controller_get_voltage_cursor_channel(
+    const controller_t *controller);
+
+/* Controller holds a weak reference; a NULL button removes the binding. */
+void controller_bind_voltage_cursor_button(
+    controller_t *controller, unsigned channel, GtkCheckButton *button);
 
 void controller_set_timebase(
     controller_t *controller,
@@ -84,6 +106,10 @@ void controller_set_trigger_sweep(
 bool controller_get_trigger_config(
     const controller_t *controller,
     acquisition_trigger_config_t *config);
+
+void controller_set_measurement_panel(
+    controller_t *controller,
+    GtkWidget *panel);
 
 void controller_set_status_label(
     controller_t *controller,

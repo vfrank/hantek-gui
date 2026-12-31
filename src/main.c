@@ -8,6 +8,7 @@
 #include "timebase_controls.h"
 #include "trigger_controls.h"
 #include "calibration_dialog.h"
+#include "measurement_panel.h"
 
 static void destroy_controller(gpointer data)
 {
@@ -69,6 +70,21 @@ static void on_controls_toggled(
         visible ?
             "Hide controls" :
             "Show controls");
+}
+
+static void on_measurements_toggled(
+    GtkToggleButton *button, gpointer user_data)
+{
+    gtk_revealer_set_reveal_child(GTK_REVEALER(user_data),
+        gtk_toggle_button_get_active(button));
+}
+
+
+static void on_cursors_toggled(
+    GtkToggleButton *button, gpointer user_data)
+{
+    controller_set_time_cursors_enabled(
+        user_data, gtk_toggle_button_get_active(button));
 }
 
 static void on_run_clicked(
@@ -253,14 +269,21 @@ static void on_activate(
         GTK_WINDOW(window),
         root);
 
+    /* Waveform and measurement panel share the left column. */
+    GtkWidget *display_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_hexpand(display_box, TRUE);
+    gtk_widget_set_vexpand(display_box, TRUE);
+    gtk_box_append(GTK_BOX(root), display_box);
+
     /* Waveform view. */
 
     GtkWidget *waveform =
         waveform_view_new();
 
-    gtk_box_append(
-        GTK_BOX(root),
-        waveform);
+    gtk_widget_set_hexpand(waveform, TRUE);
+    gtk_widget_set_vexpand(waveform, TRUE);
+
+    gtk_box_append(GTK_BOX(display_box), waveform);
 
     /* Controller. */
 
@@ -290,6 +313,33 @@ static void on_activate(
     add_acquisition_controls(
         GTK_HEADER_BAR(headerbar),
         controller);
+
+    /* Collapsible measurement panel, hidden initially. */
+    GtkWidget *measurements = measurement_panel_new();
+    gtk_box_append(GTK_BOX(display_box), measurements);
+    controller_set_measurement_panel(controller, measurements);
+
+    GtkWidget *measurements_toggle =
+        gtk_toggle_button_new_with_label("Meas");
+
+    gtk_widget_set_tooltip_text(measurements_toggle,
+        "Show or hide waveform measurements");
+
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(headerbar), measurements_toggle);
+
+    g_signal_connect_object(measurements_toggle, "toggled",
+        G_CALLBACK(on_measurements_toggled), measurements, 0);
+
+    /* Time cursors are independent of channel voltage cursors. */
+    GtkWidget *cursors_toggle =
+        gtk_toggle_button_new_with_label("Time cursors");
+
+    gtk_widget_set_tooltip_text(cursors_toggle,
+        "Show or hide time cursors T1 and T2");
+
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(headerbar), cursors_toggle);
+    g_signal_connect(cursors_toggle, "toggled",
+        G_CALLBACK(on_cursors_toggled), controller);
 
     /* Collapsible sidebar. */
 

@@ -1,9 +1,12 @@
 #include "waveform_view.h"
+#include "channel_palette.h"
+#include "measurement_format.h"
 
 #include <math.h>
 
-#define HORIZONTAL_DIVISIONS 10
-#define VERTICAL_DIVISIONS    8
+#define HORIZONTAL_DIVISIONS WAVEFORM_CURSOR_HORIZONTAL_DIVISIONS
+#define VERTICAL_DIVISIONS   WAVEFORM_CURSOR_VERTICAL_DIVISIONS
+#define CURSOR_HIT_DISTANCE  6.0
 
 #define CHANNEL_HIT_WIDTH  16.0
 #define CHANNEL_HIT_HEIGHT 10.0
@@ -23,13 +26,16 @@ typedef enum {
     DRAG_NONE = 0,
     DRAG_TRIGGER,
     DRAG_CHANNEL,
-    DRAG_TRIGGER_LEVEL
+    DRAG_TRIGGER_LEVEL,
+    DRAG_TIME_CURSOR,
+    DRAG_VOLTAGE_CURSOR
 
 } waveform_drag_type_t;
 
 typedef struct {
     waveform_data_t data;
     waveform_display_t display;
+    waveform_cursors_t cursors;
     unsigned trigger_channel;
     double trigger_level_volts;
 
@@ -42,6 +48,7 @@ typedef struct {
     waveform_drag_type_t drag_type;
 
     unsigned drag_channel;
+    unsigned drag_cursor;
 
     waveform_trigger_level_callback_t
        trigger_level_callback;
@@ -54,15 +61,6 @@ typedef struct {
     double drag_plot_height;
 
 } waveform_view_state_t;
-
-static const double channel_colors
-    [WAVEFORM_MAX_CHANNELS][3] = {
-
-    {1.0, 0.8, 0.1},  /* CH1: Yellow  */
-    {0.1, 0.8, 0.9},  /* CH2: Cyan    */
-    {0.9, 0.3, 0.7},  /* CH3: Magenta */
-    {0.3, 0.9, 0.4}   /* CH4: Green   */
-};
 
 static double voltage_to_y(
     const plot_area_t *area,
@@ -222,6 +220,78 @@ static bool trigger_level_hit_test(
         fabs(y - marker_y) <= CHANNEL_HIT_HEIGHT;
 }
 
+static bool voltage_cursors_visible(const waveform_view_state_t *state)
+{
+    unsigned ch = state->cursors.voltage_channel;
+    return state->cursors.voltage_enabled &&
+        ch < WAVEFORM_MAX_CHANNELS && state->display.channels[ch].visible;
+}
+
+/* Grid positions are shared by painting and hit testing. */
+static double time_cursor_x(const plot_area_t *area, double position)
+{
+    return area->x + position * area->width / HORIZONTAL_DIVISIONS;
+}
+
+static double voltage_cursor_y(const plot_area_t *area, double position)
+{
+    return area->y + area->height / 2.0 -
+        position * area->height / VERTICAL_DIVISIONS;
+}
+
+/* Old marker hit tests have priority. Inside the plot pick the nearest
+ * enabled cursor. Ties select the first cursor (it can be moved away).
+ */
+static waveform_drag_type_t cursor_hit_test(
+    GtkWidget *widget, const waveform_view_state_t *state,
+    double x, double y, unsigned *index)
+{
+    const plot_area_t area = {
+        DISPLAY_MARGIN, DISPLAY_MARGIN,
+        gtk_widget_get_width(widget) - 2.0 * DISPLAY_MARGIN,
+        gtk_widget_get_height(widget) - 2.0 * DISPLAY_MARGIN
+    };
+
+    if (area.width <= 0.0 || area.height <= 0.0 ||
+        !isfinite(x) || !isfinite(y) ||
+        x < area.x || x > area.x + area.width ||
+        y < area.y || y > area.y + area.height)
+        return DRAG_NONE;
+
+    double best = CURSOR_HIT_DISTANCE;
+    waveform_drag_type_t type = DRAG_NONE;
+    unsigned selected = 0;
+
+    for (unsigned i = 0; i < WAVEFORM_CURSOR_COUNT; ++i) {
+        if (state->cursors.time_enabled) {
+            double distance = fabs(x -
+                time_cursor_x(&area, state->cursors.time_div[i]));
+            if (distance <= best &&
+                (type == DRAG_NONE || distance < best)) {
+                best = distance;
+                selected = i;
+                type = DRAG_TIME_CURSOR;
+            }
+        }
+
+        if (voltage_cursors_visible(state)) {
+            double distance = fabs(y -
+                voltage_cursor_y(&area, state->cursors.voltage_div[i]));
+            if (distance <= best &&
+                (type == DRAG_NONE || distance < best)) {
+                best = distance;
+                selected = i;
+                type = DRAG_VOLTAGE_CURSOR;
+            }
+        }
+    }
+
+    if (type != DRAG_NONE && index)
+        *index = selected;
+
+    return type;
+}
+
 static void on_drag_begin(
     GtkGestureDrag *gesture,
     double start_x,
@@ -339,6 +409,24 @@ static void on_drag_begin(
         goto claimed;
     }
 
+    /* Measurement cursors are independent of the controller. */
+    state->drag_type = cursor_hit_test(
+        widget, state, start_x, start_y, &state->drag_cursor);
+
+    if (state->drag_type == DRAG_TIME_CURSOR) {
+        state->drag_start_position =
+            state->cursors.time_div[state->drag_cursor];
+        gtk_widget_set_cursor_from_name(widget, "ew-resize");
+        goto claimed;
+    }
+
+    if (state->drag_type == DRAG_VOLTAGE_CURSOR) {
+        state->drag_start_position =
+            state->cursors.voltage_div[state->drag_cursor];
+        gtk_widget_set_cursor_from_name(widget, "ns-resize");
+        goto claimed;
+    }
+
 denied:
 
     gtk_gesture_set_state(
@@ -360,8 +448,6 @@ static void on_drag_update(
     double offset_y,
     gpointer user_data)
 {
-    (void)gesture;
-
     waveform_view_state_t *state =
         user_data;
 
@@ -462,6 +548,26 @@ static void on_drag_update(
         break;
     }
 
+    case DRAG_TIME_CURSOR:
+        if (state->cursors.time_enabled &&
+            waveform_cursors_set_time(&state->cursors,
+                state->drag_cursor, state->drag_start_position +
+                offset_x * HORIZONTAL_DIVISIONS / state->drag_plot_width)) {
+            gtk_widget_queue_draw(gtk_event_controller_get_widget(
+                GTK_EVENT_CONTROLLER(gesture)));
+        }
+        break;
+
+    case DRAG_VOLTAGE_CURSOR:
+        if (voltage_cursors_visible(state) &&
+            waveform_cursors_set_voltage(&state->cursors,
+                state->drag_cursor, state->drag_start_position -
+                offset_y * VERTICAL_DIVISIONS / state->drag_plot_height)) {
+            gtk_widget_queue_draw(gtk_event_controller_get_widget(
+                GTK_EVENT_CONTROLLER(gesture)));
+        }
+        break;
+
     case DRAG_NONE:
         break;
     }
@@ -509,13 +615,15 @@ static void on_pointer_motion(
 
     const char *cursor = NULL;
 
-    if (state->drag_type == DRAG_TRIGGER) {
+    if (state->drag_type == DRAG_TRIGGER ||
+        state->drag_type == DRAG_TIME_CURSOR) {
 
         cursor = "ew-resize";
 
     } else if (
           state->drag_type == DRAG_CHANNEL ||
-          state->drag_type == DRAG_TRIGGER_LEVEL) {
+          state->drag_type == DRAG_TRIGGER_LEVEL ||
+          state->drag_type == DRAG_VOLTAGE_CURSOR) {
 
         cursor = "ns-resize";
 
@@ -532,6 +640,14 @@ static void on_pointer_motion(
                widget, state, x, y)) {
 
        cursor = "ns-resize";
+    } else {
+        waveform_drag_type_t type = cursor_hit_test(
+            widget, state, x, y, NULL);
+
+        if (type == DRAG_TIME_CURSOR)
+            cursor = "ew-resize";
+        else if (type == DRAG_VOLTAGE_CURSOR)
+            cursor = "ns-resize";
     }
 
     gtk_widget_set_cursor_from_name(
@@ -824,7 +940,8 @@ static void draw_trigger_level_marker(
 
     char label[32];
 
-    double voltage = state->trigger_level_volts;
+    double voltage = waveform_probe_voltage(
+        cfg, state->trigger_level_volts);
 
     if (fabs(voltage) < 1.0) {
 
@@ -1016,6 +1133,235 @@ static void draw_waveforms(
     cairo_restore(cr);
 }
 
+/* Label centers stay inside the plot, even at the extreme positions.
+ * The short dark backing keeps labels readable over waveform traces.
+ */
+static void draw_cursor_label(
+    cairo_t *cr, const plot_area_t *area,
+    double x, double y, const char *label, const double color[3])
+{
+    cairo_text_extents_t extents;
+    cairo_text_extents(cr, label, &extents);
+
+    const double half_width = extents.width / 2.0 + 3.0;
+    const double half_height = extents.height / 2.0 + 3.0;
+
+    if (area->width < 2.0 * half_width ||
+        area->height < 2.0 * half_height)
+        return;
+
+    x = CLAMP(x, area->x + half_width,
+              area->x + area->width - half_width);
+    y = CLAMP(y, area->y + half_height,
+              area->y + area->height - half_height);
+
+    cairo_set_source_rgb(cr, 0.03, 0.05, 0.07);
+    cairo_rectangle(cr, x - half_width, y - half_height,
+                    2.0 * half_width, 2.0 * half_height);
+    cairo_fill(cr);
+
+    cairo_set_source_rgb(cr, color[0], color[1], color[2]);
+    cairo_move_to(cr, x - extents.width / 2.0 - extents.x_bearing,
+                    y - extents.height / 2.0 - extents.y_bearing);
+    cairo_show_text(cr, label);
+}
+
+static const double cursor_time_color[] = {0.85, 0.9, 1.0};
+
+static void draw_cursors(
+    cairo_t *cr, const plot_area_t *area,
+    const waveform_view_state_t *state)
+{
+    if (!state->cursors.time_enabled &&
+        !voltage_cursors_visible(state))
+        return;
+
+    static const char * const time_labels[] = {"T1", "T2"};
+    static const char * const voltage_labels[] = {"V1", "V2"};
+    static const double dashes[] = {4.0, 4.0};
+    const bool voltage_visible = voltage_cursors_visible(state);
+
+    cairo_save(cr);
+    cairo_rectangle(cr, area->x, area->y, area->width, area->height);
+    cairo_clip(cr);
+    cairo_set_line_width(cr, 1.0);
+    cairo_set_dash(cr, dashes, 2, 0.0);
+
+    /* Draw all lines before their labels. */
+    for (unsigned i = 0; i < WAVEFORM_CURSOR_COUNT; ++i) {
+        if (state->cursors.time_enabled) {
+            double x = time_cursor_x(area, state->cursors.time_div[i]);
+            cairo_set_source_rgb(cr,
+                cursor_time_color[0], cursor_time_color[1], cursor_time_color[2]);
+            cairo_move_to(cr, x, area->y);
+            cairo_line_to(cr, x, area->y + area->height);
+            cairo_stroke(cr);
+        }
+        if (voltage_visible) {
+            double y = voltage_cursor_y(area, state->cursors.voltage_div[i]);
+            const double *color = channel_colors[state->cursors.voltage_channel];
+            cairo_set_source_rgb(cr, color[0], color[1], color[2]);
+            cairo_move_to(cr, area->x, y);
+            cairo_line_to(cr, area->x + area->width, y);
+            cairo_stroke(cr);
+        }
+    }
+
+    cairo_set_dash(cr, NULL, 0, 0.0);
+    cairo_select_font_face(cr, "Sans",
+        CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 11.0);
+
+    for (unsigned i = 0; i < WAVEFORM_CURSOR_COUNT; ++i) {
+        if (state->cursors.time_enabled) {
+            double x = time_cursor_x(area, state->cursors.time_div[i]);
+            /* Stagger labels so coincident cursors remain identifiable. */
+            draw_cursor_label(cr, area, x,
+                area->y + area->height - 10.0 - 16.0 * i,
+                time_labels[i], cursor_time_color);
+        }
+        if (voltage_visible) {
+            double y = voltage_cursor_y(area, state->cursors.voltage_div[i]);
+            draw_cursor_label(cr, area, area->x + 32.0 + 24.0 * i, y,
+                voltage_labels[i],
+                channel_colors[state->cursors.voltage_channel]);
+        }
+    }
+
+    cairo_restore(cr);
+}
+
+/* A small paint-only overlay. It does not take grid divisions or
+ * receive mouse events; dragging still uses the plot's hit tests.
+ * Each quantity has a stable minimum cell width and wraps when needed.
+ */
+typedef struct {
+    const char *label;
+    const char *width_example;
+    double value;
+    measurement_unit_t unit;
+    bool valid;
+} cursor_readout_t;
+
+static double draw_cursor_readout_row(
+    cairo_t *cr, const plot_area_t *area,
+    double top, const cursor_readout_t *fields, unsigned count,
+    const double color[3])
+{
+    const double padding = 5.0;
+    const double left = area->x + padding;
+    const double right = area->x + area->width - padding;
+    const double bottom = area->y + area->height - padding;
+    const double height = 19.0;
+    const double gap = 2.0;
+    double x = left;
+
+    for (unsigned i = 0; i < count; ++i) {
+        char value[40];
+        char text[80];
+        format_measurement(value, sizeof(value),
+            fields[i].valid ? fields[i].value : NAN, fields[i].unit);
+        g_snprintf(text, sizeof(text), "%s %s", fields[i].label, value);
+
+        cairo_text_extents_t extents, example;
+        cairo_text_extents(cr, text, &extents);
+        cairo_text_extents(cr, fields[i].width_example, &example);
+
+        const double actual_width = extents.width + 2.0 * padding;
+        double cell_width = fmax(actual_width,
+            example.width + 2.0 * padding);
+
+        /* On a very narrow plot, prefer fitting the actual text. */
+        cell_width = fmin(cell_width, right - left);
+
+        if (cell_width < actual_width)
+            continue;
+
+        if (x + cell_width > right && x > left) {
+            x = left;
+            top += height + gap;
+        }
+
+        if (top + height > bottom)
+            return top;
+
+        cairo_set_source_rgba(cr, 0.03, 0.05, 0.07, 0.94);
+        cairo_rectangle(cr, x, top, cell_width, height);
+        cairo_fill(cr);
+
+        cairo_set_source_rgb(cr, color[0], color[1], color[2]);
+        cairo_move_to(cr,
+            x + padding - extents.x_bearing,
+            top + (height - extents.height) / 2.0 - extents.y_bearing);
+        cairo_show_text(cr, text);
+
+        x += cell_width + gap;
+    }
+
+    return top + height + gap;
+}
+
+static void draw_cursor_readouts(
+    cairo_t *cr, const plot_area_t *area,
+    const waveform_view_state_t *state)
+{
+    const bool show_time = state->cursors.time_enabled;
+    const bool show_voltage = voltage_cursors_visible(state);
+
+    if (!show_time && !show_voltage)
+        return;
+
+    waveform_cursor_measurements_t result;
+    if (!waveform_cursors_measure(&state->cursors, &state->display,
+            state->data.triggered, &result))
+        return;
+
+    cairo_save(cr);
+    cairo_rectangle(cr, area->x, area->y, area->width, area->height);
+    cairo_clip(cr);
+    cairo_select_font_face(cr, "Monospace",
+        CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 12.0);
+
+    double top = area->y + 5.0;
+
+    if (show_time) {
+        const cursor_readout_t fields[] = {
+            {"T1", "T1 -999.9 µs", result.time_s[0],
+                UNIT_SECONDS, result.time_valid},
+            {"T2", "T2 -999.9 µs", result.time_s[1],
+                UNIT_SECONDS, result.time_valid},
+            {"ΔT", "ΔT -999.9 µs", result.delta_time_s,
+                UNIT_SECONDS, result.time_valid},
+            {"1/|ΔT|", "1/|ΔT| 999.9 MHz", result.frequency_hz,
+                UNIT_HERTZ, result.frequency_valid}
+        };
+
+        top = draw_cursor_readout_row(cr, area, top,
+            fields, G_N_ELEMENTS(fields), cursor_time_color);
+    }
+
+    if (show_voltage) {
+        const unsigned ch = state->cursors.voltage_channel;
+        char channel_label[16];
+        g_snprintf(channel_label, sizeof(channel_label), "CH%u V1", ch + 1);
+
+        const cursor_readout_t fields[] = {
+            {channel_label, "CH4 V1 -999.9 mV", result.voltage_v[0],
+                UNIT_VOLTS, result.voltage_valid},
+            {"V2", "V2 -999.9 mV", result.voltage_v[1],
+                UNIT_VOLTS, result.voltage_valid},
+            {"ΔV", "ΔV -999.9 mV", result.delta_voltage_v,
+                UNIT_VOLTS, result.voltage_valid}
+        };
+
+        draw_cursor_readout_row(cr, area, top,
+            fields, G_N_ELEMENTS(fields), channel_colors[ch]);
+    }
+
+    cairo_restore(cr);
+}
+
 static void on_draw(
     GtkDrawingArea *drawing_area,
     cairo_t *cr,
@@ -1050,6 +1396,9 @@ static void on_draw(
 
     draw_waveforms(cr, &area, state);
 
+    draw_cursors(cr, &area, state);
+    draw_cursor_readouts(cr, &area, state);
+
     draw_zero_markers(cr, &area, state);
 
     draw_trigger_marker(cr, &area, state);
@@ -1068,6 +1417,7 @@ GtkWidget *waveform_view_new(void)
     waveform_data_init(&state->data);
 
     waveform_display_init(&state->display);
+    waveform_cursors_init(&state->cursors);
 
     g_object_set_data_full(
         G_OBJECT(widget),
@@ -1251,3 +1601,41 @@ void waveform_view_set_trigger_level_callback(
         user_data;
 }
 
+
+
+void waveform_view_set_cursor_modes(
+    GtkWidget *widget, bool time_enabled, bool voltage_enabled)
+{
+    waveform_view_state_t *state = get_state(widget);
+    if (!state)
+        return;
+
+    state->cursors.time_enabled = time_enabled;
+    state->cursors.voltage_enabled = voltage_enabled;
+
+    if ((state->drag_type == DRAG_TIME_CURSOR && !time_enabled) ||
+        (state->drag_type == DRAG_VOLTAGE_CURSOR && !voltage_enabled)) {
+        state->drag_type = DRAG_NONE;
+        gtk_widget_set_cursor_from_name(widget, NULL);
+    }
+
+    gtk_widget_queue_draw(widget);
+}
+
+bool waveform_view_set_cursor_channel(GtkWidget *widget, unsigned channel)
+{
+    waveform_view_state_t *state = get_state(widget);
+    if (!state || !waveform_cursors_set_channel(&state->cursors, channel))
+        return false;
+
+    gtk_widget_queue_draw(widget);
+    return true;
+}
+
+bool waveform_view_get_cursor_measurements(
+    GtkWidget *widget, waveform_cursor_measurements_t *result)
+{
+    waveform_view_state_t *state = get_state(widget);
+    return state && waveform_cursors_measure(&state->cursors,
+        &state->display, state->data.triggered, result);
+}

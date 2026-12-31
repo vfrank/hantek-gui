@@ -1,6 +1,7 @@
 #include "controller.h"
 #include "waveform_view.h"
 #include "waveform_data.h"
+#include "measurement_panel.h"
 #include "waveform_mailbox.h"
 #include "acquisition_worker.h"
 #include "acquisition_config.h"
@@ -13,6 +14,7 @@
 struct controller {
 
     GtkWidget *waveform;
+    GtkWidget *measurement_panel;
 
     GtkLabel *status_label;
     GtkButton *calibration_button;
@@ -22,6 +24,11 @@ struct controller {
     acquisition_status_t displayed_status;
 
     waveform_display_t display;
+
+    bool time_cursors_enabled;
+    int voltage_cursor_channel;
+    GWeakRef voltage_cursor_buttons[WAVEFORM_MAX_CHANNELS];
+    bool syncing_cursor_buttons;
 
     waveform_mailbox_t mailbox;
 
@@ -219,6 +226,103 @@ static void update_display(
         &controller->display);
 }
 
+static void update_cursor_view(controller_t *controller)
+{
+    const int channel = controller->voltage_cursor_channel;
+
+    if (channel >= 0)
+        waveform_view_set_cursor_channel(
+            controller->waveform, (unsigned)channel);
+
+    waveform_view_set_cursor_modes(controller->waveform,
+        controller->time_cursors_enabled, channel >= 0);
+}
+
+/* Programmatic GTK changes emit "toggled" synchronously. Suppress
+ * reentrant selection requests while mirroring controller state.
+ */
+static void sync_cursor_buttons(controller_t *controller)
+{
+    if (controller->syncing_cursor_buttons)
+        return;
+
+    controller->syncing_cursor_buttons = true;
+
+    for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch) {
+        GtkCheckButton *button =
+            g_weak_ref_get(&controller->voltage_cursor_buttons[ch]);
+
+        if (!button)
+            continue;
+
+        gtk_widget_set_sensitive(GTK_WIDGET(button),
+            controller->display.channels[ch].visible);
+
+        const bool selected = controller->voltage_cursor_channel == (int)ch;
+
+        if (gtk_check_button_get_active(button) != selected)
+            gtk_check_button_set_active(button, selected);
+
+        g_object_unref(button);
+    }
+
+    controller->syncing_cursor_buttons = false;
+}
+
+void controller_set_time_cursors_enabled(
+    controller_t *controller, bool enabled)
+{
+    if (!controller || controller->time_cursors_enabled == enabled)
+        return;
+
+    controller->time_cursors_enabled = enabled;
+    update_cursor_view(controller);
+}
+
+void controller_set_voltage_cursors_enabled(
+    controller_t *controller, unsigned channel, bool enabled)
+{
+    if (!controller || channel >= WAVEFORM_MAX_CHANNELS ||
+        controller->syncing_cursor_buttons)
+        return;
+
+    int selected = controller->voltage_cursor_channel;
+
+    if (enabled && controller->display.channels[channel].visible)
+        selected = (int)channel;
+    else if (selected == (int)channel)
+        selected = -1;
+
+    if (selected != controller->voltage_cursor_channel) {
+        controller->voltage_cursor_channel = selected;
+        update_cursor_view(controller);
+    }
+
+    /* Also restore the UI after a rejected selection of a hidden channel. */
+    sync_cursor_buttons(controller);
+}
+
+int controller_get_voltage_cursor_channel(const controller_t *controller)
+{
+    return controller ? controller->voltage_cursor_channel : -1;
+}
+
+void controller_bind_voltage_cursor_button(
+    controller_t *controller, unsigned channel, GtkCheckButton *button)
+{
+    if (!controller || channel >= WAVEFORM_MAX_CHANNELS)
+        return;
+
+    g_weak_ref_set(&controller->voltage_cursor_buttons[channel], button);
+    sync_cursor_buttons(controller);
+}
+
+static void clear_cursor_buttons(controller_t *controller)
+{
+    for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch)
+        g_weak_ref_clear(&controller->voltage_cursor_buttons[ch]);
+}
+
 static void update_trigger_display(
     controller_t *controller)
 {
@@ -289,6 +393,10 @@ static gboolean on_refresh_timer(
     update_acquisition_status(controller);
     update_zero_status(controller);
 
+    measurement_panel_update(controller->measurement_panel,
+        &controller->receive_frame, &controller->display,
+        controller->last_sequence);
+
     return G_SOURCE_CONTINUE;
 }
 
@@ -348,6 +456,10 @@ controller_t *controller_create(
 
     waveform_display_init(
         &controller->display);
+
+    controller->voltage_cursor_channel = -1;
+    for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch)
+        g_weak_ref_init(&controller->voltage_cursor_buttons[ch], NULL);
 
     acquisition_config_init(
         &controller->acquisition_config);
@@ -420,6 +532,7 @@ controller_t *controller_create(
 
     update_display(controller);
     update_trigger_display(controller);
+    update_cursor_view(controller);
 
     controller->refresh_timer_id =
         g_timeout_add(
@@ -439,6 +552,7 @@ failed:
     waveform_mailbox_destroy(
         &controller->mailbox);
 
+    clear_cursor_buttons(controller);
     g_object_unref(controller->waveform);
 
     g_free(controller);
@@ -477,6 +591,7 @@ void controller_destroy(
           &controller->status_label);
     g_clear_object(
           &controller->calibration_button);
+    g_clear_object(&controller->measurement_panel);
 
     /* Disconnect waveform callbacks. */
 
@@ -505,6 +620,7 @@ void controller_destroy(
     waveform_mailbox_destroy(
         &controller->mailbox);
 
+    clear_cursor_buttons(controller);
     g_object_unref(controller->waveform);
 
     g_free(controller);
@@ -521,6 +637,14 @@ void controller_set_channel_visible(
 
     controller->display.channels[channel].visible =
         visible;
+
+    /* Disabling the selected source hides voltage cursors, but does
+     * not affect time cursors. Re-enabling does not restore selection.
+     */
+    if (!visible && controller->voltage_cursor_channel == (int)channel)
+        controller_set_voltage_cursors_enabled(controller, channel, false);
+    else
+        sync_cursor_buttons(controller);
 
     update_display(controller);
     update_acquisition_config(controller);
@@ -543,6 +667,27 @@ void controller_set_channel_scale(
 
     update_display(controller);
     update_acquisition_config(controller);
+}
+
+
+bool controller_set_channel_probe_factor(
+    controller_t *controller,
+    unsigned channel,
+    unsigned factor)
+{
+    if (!controller ||
+        channel >= WAVEFORM_MAX_CHANNELS ||
+        !waveform_probe_factor_valid(factor))
+        return false;
+
+    controller->display.channels[channel].probe_factor = factor;
+
+    /* Connector voltages, hardware configuration and frame samples
+     * do not change. Redraw the readouts only.
+     */
+    update_display(controller);
+
+    return true;
 }
 
 
@@ -857,4 +1002,14 @@ bool controller_calibration_active(
 
     return status.state == ACQUISITION_CALIBRATION_PENDING ||
            status.state == ACQUISITION_CALIBRATION_RUNNING;
+}
+
+
+void controller_set_measurement_panel(
+    controller_t *controller, GtkWidget *panel)
+{
+    if (!controller)
+        return;
+
+    g_set_object(&controller->measurement_panel, panel);
 }

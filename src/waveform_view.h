@@ -4,6 +4,7 @@
 #include <gtk/gtk.h>
 
 #include "waveform_data.h"
+#include "waveform_cursors.h"
 
 GtkWidget *waveform_view_new(void);
 
@@ -47,4 +48,14 @@ void waveform_view_set_trigger_level_callback(
     GtkWidget *widget,
     waveform_trigger_level_callback_t callback,
     void *user_data);
+/* Display-only manual measurement cursors. */
+void waveform_view_set_cursor_modes(
+    GtkWidget *widget, bool time_enabled, bool voltage_enabled);
+
+bool waveform_view_set_cursor_channel(
+    GtkWidget *widget, unsigned channel);
+
+bool waveform_view_get_cursor_measurements(
+    GtkWidget *widget, waveform_cursor_measurements_t *result);
+
 #endif
