@@ -30,8 +30,104 @@ struct acquisition_worker {
 
     int last_error;
 
+    acquisition_calibration_status_t calibration;
+
     waveform_data_t frame;
 };
+
+
+/* Requires worker->mutex. */
+static bool calibration_active(
+    const acquisition_worker_t *worker)
+{
+    return worker->calibration.state ==
+               ACQUISITION_CALIBRATION_PENDING ||
+           worker->calibration.state ==
+               ACQUISITION_CALIBRATION_RUNNING;
+}
+
+
+/*
+ * Enter and leave with the mutex locked; never hold it during I/O.
+ * The normal acquisition configuration is invalidated by calibration
+ * because its trigger code must be recomputed using the new scaling.
+ */
+static void worker_calibrate(
+    acquisition_worker_t *worker,
+    bool *opened,
+    bool *configured,
+    uint64_t *applied_config_sequence)
+{
+    const acquisition_source_ops_t *ops = worker->source.ops;
+    void *context = worker->source.context;
+
+    acquisition_calibration_status_t status = worker->calibration;
+    status.state = ACQUISITION_CALIBRATION_RUNNING;
+    worker->calibration = status;
+
+    acquisition_config_t config = worker->pending_config;
+    uint64_t config_sequence = worker->config_sequence;
+
+    g_mutex_unlock(&worker->mutex);
+
+    if (!*opened) {
+
+        status.error = ops->open(context);
+        *opened = status.error == ACQUISITION_OK;
+    }
+
+    *configured = false;
+
+    if (*opened) {
+
+        status.error = ops->calibrate(
+            context, status.kind, &status.result);
+
+        if (!status.result.recovery_required) {
+
+            status.restore_attempted = true;
+            status.restore_error = ops->configure(context, &config);
+
+            if (status.restore_error == ACQUISITION_OK) {
+
+                *configured = true;
+                *applied_config_sequence = config_sequence;
+            }
+        }
+
+        if (status.result.recovery_required || !*configured) {
+
+            ops->close(context);
+            *opened = false;
+            *configured = false;
+        }
+    }
+
+    if (status.error == ACQUISITION_OK &&
+        (!status.result.committed || !status.result.saved ||
+         status.result.recovery_required)) {
+
+        status.error = ACQUISITION_ERR_IO;
+    }
+
+    status.state =
+        status.error == ACQUISITION_OK &&
+        status.restore_error == ACQUISITION_OK &&
+        *configured
+        ? ACQUISITION_CALIBRATION_SUCCEEDED
+        : ACQUISITION_CALIBRATION_FAILED;
+
+    g_mutex_lock(&worker->mutex);
+
+    worker->calibration = status;
+
+    worker->last_error =
+        status.error != ACQUISITION_OK
+        ? status.error : status.restore_error;
+
+    worker->mode = ACQUISITION_STOPPED;
+    worker->status = ACQUISITION_STATUS_STOPPED;
+}
 
 
 static gpointer worker_thread(
@@ -56,7 +152,9 @@ static gpointer worker_thread(
     while (!worker->shutdown_requested) {
 
         while (!worker->shutdown_requested &&
-               worker->mode == ACQUISITION_STOPPED) {
+               worker->mode == ACQUISITION_STOPPED &&
+               worker->calibration.state !=
+                   ACQUISITION_CALIBRATION_PENDING) {
 
             g_cond_wait(
                 &worker->condition,
@@ -65,6 +163,16 @@ static gpointer worker_thread(
 
         if (worker->shutdown_requested)
             break;
+
+        if (worker->calibration.state ==
+                ACQUISITION_CALIBRATION_PENDING) {
+
+            worker_calibrate(
+                worker, &opened, &configured,
+                &applied_config_sequence);
+
+            continue;
+        }
 
         acquisition_mode_t mode =
             worker->mode;
@@ -308,6 +416,12 @@ bool acquisition_worker_set_config(
 
     g_mutex_lock(&worker->mutex);
 
+    if (calibration_active(worker)) {
+
+        g_mutex_unlock(&worker->mutex);
+        return false;
+    }
+
     worker->pending_config = *config;
 
     worker->config_sequence++;
@@ -408,6 +522,13 @@ void acquisition_worker_stop(
 
     worker->shutdown_requested = true;
 
+    if (worker->calibration.state ==
+            ACQUISITION_CALIBRATION_PENDING) {
+
+        worker->calibration.state =
+            ACQUISITION_CALIBRATION_CANCELLED;
+    }
+
     worker->mode = ACQUISITION_STOPPED;
 
     worker->status = ACQUISITION_STATUS_STOPPED;
@@ -459,6 +580,12 @@ void acquisition_worker_set_mode(
 
     g_mutex_lock(&worker->mutex);
 
+    if (calibration_active(worker)) {
+
+        g_mutex_unlock(&worker->mutex);
+        return;
+    }
+
     worker->mode = mode;
 
     worker->status =
@@ -506,3 +633,63 @@ acquisition_status_t acquisition_worker_get_status(
     return status;
 }
 
+
+bool acquisition_worker_supports_calibration(
+    acquisition_worker_t *worker)
+{
+    return worker && worker->source.ops->calibrate != NULL;
+}
+
+
+int acquisition_worker_request_calibration(
+    acquisition_worker_t *worker,
+    acquisition_calibration_kind_t kind)
+{
+    if (!worker ||
+        (kind != ACQUISITION_CALIBRATION_QUICK &&
+         kind != ACQUISITION_CALIBRATION_FULL))
+        return ACQUISITION_ERR_INVALID_PARAMETER;
+
+    if (!acquisition_worker_supports_calibration(worker))
+        return ACQUISITION_ERR_UNSUPPORTED;
+
+    g_mutex_lock(&worker->mutex);
+
+    if (!worker->thread || worker->shutdown_requested ||
+        calibration_active(worker)) {
+
+        g_mutex_unlock(&worker->mutex);
+        return ACQUISITION_ERR_INVALID_STATE;
+    }
+
+    worker->calibration = (acquisition_calibration_status_t){
+
+        .state = ACQUISITION_CALIBRATION_PENDING,
+        .kind = kind
+    };
+
+    /* Invalidate any in-flight normal capture. */
+    worker->command_sequence++;
+    worker->mode = ACQUISITION_STOPPED;
+    worker->status = ACQUISITION_STATUS_STOPPED;
+
+    g_cond_signal(&worker->condition);
+    g_mutex_unlock(&worker->mutex);
+
+    return ACQUISITION_OK;
+}
+
+
+bool acquisition_worker_get_calibration_status(
+    acquisition_worker_t *worker,
+    acquisition_calibration_status_t *status)
+{
+    if (!worker || !status)
+        return false;
+
+    g_mutex_lock(&worker->mutex);
+    *status = worker->calibration;
+    g_mutex_unlock(&worker->mutex);
+
+    return true;
+}

@@ -20,6 +20,27 @@ typedef enum {
 } acquisition_result_t;
 
 
+typedef enum {
+
+    ACQUISITION_CALIBRATION_QUICK = 0,
+    ACQUISITION_CALIBRATION_FULL
+
+} acquisition_calibration_kind_t;
+
+
+/* Hardware-side outcome, even if calibration or saving fails. */
+typedef struct {
+
+    bool committed;
+    bool saved;
+    bool recovery_required;
+
+    /* Native error, if the backend supplies one. */
+    int device_error;
+
+} acquisition_calibration_result_t;
+
+
 typedef struct {
 
     int (*open)(
@@ -36,6 +57,17 @@ typedef struct {
         void *context,
         waveform_data_t *frame,
         uint32_t timeout_ms);
+
+    /*
+     * Optional. Called only by the acquisition worker.
+     * All inputs must already be grounded.
+     * Must leave the source safe to configure again, unless
+     * recovery_required is reported. No capture may be in progress.
+     */
+    int (*calibrate)(
+        void *context,
+        acquisition_calibration_kind_t kind,
+        acquisition_calibration_result_t *result);
 
 } acquisition_source_ops_t;
 

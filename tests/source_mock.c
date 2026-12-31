@@ -87,6 +87,9 @@ static int mock_capture(
     g_atomic_int_inc(
         &mock->capture_calls);
 
+    while (g_atomic_int_get(&mock->capture_blocked))
+        g_usleep(1000);
+
     int error = atomic_int_exchange(
         &mock->next_capture_error,
         ACQUISITION_OK);
@@ -126,12 +129,57 @@ static int mock_capture(
 }
 
 
+static int mock_calibrate(
+    void *context,
+    acquisition_calibration_kind_t kind,
+    acquisition_calibration_result_t *result)
+{
+    source_mock_t *mock = context;
+
+    *result = (acquisition_calibration_result_t){0};
+
+    if (!mock->opened)
+        return ACQUISITION_ERR_INVALID_STATE;
+
+    g_atomic_int_set(&mock->calibration_kind, kind);
+    g_atomic_int_inc(&mock->calibration_calls);
+
+    /* Test gate lets a test hold the job in RUNNING deterministically. */
+    while (g_atomic_int_get(&mock->calibration_blocked))
+        g_usleep(1000);
+
+    mock->configured = false;
+
+    int error = atomic_int_exchange(
+        &mock->next_calibration_error, ACQUISITION_OK);
+
+    result->recovery_required = atomic_int_exchange(
+        &mock->next_calibration_recovery, 0) != 0;
+
+    if (error != ACQUISITION_OK)
+        return error;
+
+    result->committed = true;
+
+    error = atomic_int_exchange(
+        &mock->next_save_error, ACQUISITION_OK);
+
+    if (error != ACQUISITION_OK)
+        return error;
+
+    result->saved = true;
+    return ACQUISITION_OK;
+}
+
+
 static const acquisition_source_ops_t mock_ops = {
 
     .open = mock_open,
     .close = mock_close,
     .configure = mock_configure,
-    .capture = mock_capture
+    .capture = mock_capture,
+
+    .calibrate = mock_calibrate
 };
 
 

@@ -75,6 +75,7 @@ add_executable(hantek-gui
     src/source_simulator.c
     src/source_hantek.c
     src/trigger_controls.c
+    src/calibration_dialog.c
 )
 
 target_link_libraries(
@@ -196,4 +197,8 @@ add_test(
 set_tests_properties(
     acquisition_source
     PROPERTIES TIMEOUT 30
+)
+
+target_sources(test_acquisition_worker
+    PRIVATE tests/source_mock.c
 )

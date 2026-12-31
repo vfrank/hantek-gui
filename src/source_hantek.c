@@ -1,12 +1,18 @@
 #include "source_hantek.h"
 
+#include <errno.h>
 #include <math.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <glib.h>
+#include <glib/gstdio.h>
 
 #include "hantek.h"
 #include "hantek_error.h"
 
 #define HANTEK_TIMEOUT_MARGIN_MS 2000u
+#define HANTEK_CALIBRATION_TIMEOUT_MS 2000u
+#define HANTEK_CENTER_POSITION 128u
 
 
 static const double vdiv_values[] = {
@@ -126,6 +132,110 @@ static int translate_error(int error)
     }
 }
 
+/*
+ * The serial is also a directory name. Restrict it to the same
+ * alphanumeric form accepted by libhantek's calibration CSV.
+ */
+static gchar *runtime_zero_path(
+    const hantek_device_info_t *info)
+{
+    if (!info->serial[0] ||
+        !memchr(info->serial, '\0', sizeof(info->serial)))
+        return NULL;
+
+    for (const char *p = info->serial; *p; p++) {
+
+        if (!g_ascii_isalnum(*p))
+            return NULL;
+    }
+
+    return g_build_filename(
+        g_get_user_data_dir(),
+        "hantek-gui",
+        "calibration",
+        info->serial,
+        "runtime_zero.csv",
+        NULL);
+}
+
+
+/*
+ * A brand-new libhantek context has no runtime corrections.
+ * Load the saved table after open and before the first configuration
+ * (which computes the trigger level from the active scaling).
+ *
+ * Loading is optional. The library checks the serial and scaling
+ * fingerprint and leaves its correction table unchanged on failure.
+ */
+static void load_runtime_zero(
+    source_hantek_t *source,
+    const hantek_device_info_t *info)
+{
+    gchar *path = runtime_zero_path(info);
+
+    if (!path) {
+
+        g_warning("Cannot load runtime zero calibration: invalid device serial");
+        return;
+    }
+
+    GStatBuf st;
+
+    if (g_stat(path, &st) != 0) {
+
+        int saved_errno = errno;
+
+        if (saved_errno == ENOENT) {
+
+            g_message("Runtime zero calibration not found: %s", path);
+
+        } else {
+
+            g_warning(
+                "Cannot access runtime zero calibration: %s: %s",
+                path, g_strerror(saved_errno));
+        }
+
+        goto done;
+    }
+
+    if (!S_ISREG(st.st_mode)) {
+
+        g_warning("Runtime zero calibration is not a regular file: %s", path);
+        goto done;
+    }
+
+    int rc = hantek_zero_load(source->device, path);
+
+    if (rc != HANTEK_OK) {
+
+        g_warning(
+            "Runtime zero calibration not loaded: %s: %d (%s). "
+            "Using reference scaling.",
+            path, rc, hantek_strerror(rc));
+
+        goto done;
+    }
+
+    g_message("Runtime zero calibration loaded: %s", path);
+
+    int64_t timestamp;
+
+    rc = hantek_zero_get_timestamp(source->device, &timestamp);
+
+    if (rc == HANTEK_OK) {
+
+        g_message(
+            "Runtime zero calibration timestamp: %" G_GINT64_FORMAT,
+            (gint64)timestamp);
+    }
+
+done:
+
+    g_free(path);
+}
+
+
 static int source_open(void *context)
 {
     source_hantek_t *source = context;
@@ -170,6 +280,14 @@ static int source_open(void *context)
             "Hantek connected: %s, serial %s",
             info.name,
             info.serial);
+
+        load_runtime_zero(source, &info);
+
+    } else {
+
+        g_warning(
+            "Cannot read Hantek device information; "
+            "using reference scaling");
     }
 
     return ACQUISITION_OK;
@@ -317,11 +435,11 @@ static int source_configure(
             c->bandwidth_limit;
 
         /*
-         * Keep the analog offset centered.
-         * Display positioning is independent.
+         * Runtime zero calibration is valid at position 128.
+         * Display positioning is independent of the analog offset.
          */
 
-        hw.channels[ch].position = 169;
+        hw.channels[ch].position = HANTEK_CENTER_POSITION;
 
         if (c->enabled) {
 
@@ -504,6 +622,190 @@ static int source_capture(
     return ACQUISITION_OK;
 }
 
+/*
+ * Calibration needs a real configured device, even when the GUI
+ * currently has every channel disabled. Prepare a known valid
+ * configuration. The worker reapplies its acquisition configuration
+ * afterwards, recomputing the trigger level.
+ */
+static int prepare_calibration(source_hantek_t *source)
+{
+    hantek_config_t hw;
+
+    int rc = hantek_config_default(&hw);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    hw.timebase = 15;
+    hw.buffer_len = HANTEK_BUFFER_LEN;
+    hw.trigger.source = 0;
+    hw.trigger.level = 128;
+    hw.trigger.sweep = HANTEK_TRIGGER_AUTO;
+    hw.trigger.slope = HANTEK_TRIGGER_RISING;
+    hw.trigger.horizontal_position_percent = 50.0;
+
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++) {
+
+        hw.channels[ch].enabled = true;
+        hw.channels[ch].vdiv = HANTEK_VDIV_100MV;
+        hw.channels[ch].position = HANTEK_CENTER_POSITION;
+        hw.channels[ch].coupling = HANTEK_COUPLING_DC;
+        hw.channels[ch].bandwidth_limit = false;
+    }
+
+    source->configured = false;
+
+    return hantek_configure(source->device, &hw);
+}
+
+
+static int source_calibrate(
+    void *context,
+    acquisition_calibration_kind_t kind,
+    acquisition_calibration_result_t *result)
+{
+    source_hantek_t *source = context;
+
+    if (!result)
+        return ACQUISITION_ERR_INVALID_PARAMETER;
+
+    *result = (acquisition_calibration_result_t){0};
+
+    if (!source ||
+        (kind != ACQUISITION_CALIBRATION_QUICK &&
+         kind != ACQUISITION_CALIBRATION_FULL))
+        return ACQUISITION_ERR_INVALID_PARAMETER;
+
+    if (!source->device)
+        return ACQUISITION_ERR_INVALID_STATE;
+
+    /* Check the destination before starting a long calibration. */
+    hantek_device_info_t info;
+
+    int rc = hantek_get_info(source->device, &info);
+
+    if (rc != HANTEK_OK) {
+
+        result->device_error = rc;
+        int outcome = translate_error(rc);
+
+        result->recovery_required =
+            hantek_recovery_required(source->device) ||
+            outcome == ACQUISITION_ERR_DISCONNECTED;
+
+        return outcome;
+    }
+
+    gchar *path = runtime_zero_path(&info);
+
+    if (!path) {
+
+        g_warning("Cannot save calibration: invalid device serial");
+        return ACQUISITION_ERR_IO;
+    }
+
+    gchar *directory = g_path_get_dirname(path);
+
+    int mkdir_result = g_mkdir_with_parents(directory, 0700);
+    int saved_errno = errno;
+
+    g_free(directory);
+
+    if (mkdir_result != 0) {
+
+        g_warning("Cannot create calibration directory: %s",
+                  g_strerror(saved_errno));
+
+        g_free(path);
+        return ACQUISITION_ERR_IO;
+    }
+
+    int outcome = ACQUISITION_OK;
+
+    rc = prepare_calibration(source);
+
+    if (rc != HANTEK_OK) {
+
+        result->recovery_required = true;
+
+        goto library_error;
+    }
+
+    if (kind == ACQUISITION_CALIBRATION_QUICK) {
+
+        hantek_zero_report_t report = {0};
+
+        rc = hantek_zero_calibrate_all(
+            source->device, source->raw_buffer,
+            sizeof(source->raw_buffer),
+            HANTEK_CALIBRATION_TIMEOUT_MS, &report);
+
+        result->committed = report.committed;
+
+        if (report.restore_status != HANTEK_OK)
+            result->recovery_required = true;
+
+        if (rc == HANTEK_OK &&
+            (!report.committed ||
+             report.completed_ranges != HANTEK_VDIV_COUNT))
+            rc = HANTEK_ERR_INCOMPLETE_CALIBRATION;
+
+    } else {
+
+        hantek_zero_full_report_t report = {0};
+
+        rc = hantek_zero_calibrate_full(
+            source->device, source->raw_buffer,
+            sizeof(source->raw_buffer),
+            HANTEK_CALIBRATION_TIMEOUT_MS, &report);
+
+        result->committed = report.committed;
+
+        if (report.restore_status != HANTEK_OK)
+            result->recovery_required = true;
+
+        if (rc == HANTEK_OK &&
+            (!report.committed ||
+             report.valid_coefficients !=
+                HANTEK_MAX_CHANNELS * HANTEK_VDIV_COUNT *
+                HANTEK_ADC_MODE_COUNT * 2u))
+            rc = HANTEK_ERR_INCOMPLETE_CALIBRATION;
+    }
+
+    if (rc != HANTEK_OK)
+        goto library_error;
+
+    /* The library's atomic save preserves the old file on failure. */
+    rc = hantek_zero_save(source->device, path);
+
+    if (rc != HANTEK_OK)
+        goto library_error;
+
+    result->saved = true;
+
+    g_message("Runtime zero calibration saved: %s", path);
+
+    goto done;
+
+library_error:
+
+    result->device_error = rc;
+    outcome = translate_error(rc);
+
+    if (hantek_recovery_required(source->device) ||
+        outcome == ACQUISITION_ERR_DISCONNECTED)
+        result->recovery_required = true;
+
+done:
+
+    source->configured = false;
+    g_free(path);
+
+    return outcome;
+}
+
+
 static const acquisition_source_ops_t hantek_ops = {
 
     .open = source_open,
@@ -512,7 +814,9 @@ static const acquisition_source_ops_t hantek_ops = {
 
     .configure = source_configure,
 
-    .capture = source_capture
+    .capture = source_capture,
+
+    .calibrate = source_calibrate
 };
 
 

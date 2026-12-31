@@ -6,6 +6,7 @@
 
 #include "waveform_data.h"
 #include "acquisition_config.h"
+#include "acquisition_worker.h"
 
 typedef struct controller controller_t;
 
@@ -87,5 +88,22 @@ bool controller_get_trigger_config(
 void controller_set_status_label(
     controller_t *controller,
     GtkLabel *label);
+
+acquisition_mode_t controller_get_acquisition_mode(
+    const controller_t *controller);
+
+bool controller_supports_calibration(
+    const controller_t *controller);
+
+int controller_request_calibration(
+    controller_t *controller,
+    acquisition_calibration_kind_t kind);
+
+bool controller_get_calibration_status(
+    const controller_t *controller,
+    acquisition_calibration_status_t *status);
+
+bool controller_calibration_active(
+    const controller_t *controller);
 
 #endif

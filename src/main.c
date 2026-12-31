@@ -7,6 +7,7 @@
 #include "channel_controls.h"
 #include "timebase_controls.h"
 #include "trigger_controls.h"
+#include "calibration_dialog.h"
 
 static void destroy_controller(gpointer data)
 {
@@ -394,6 +395,13 @@ static void on_activate(
                 panel);
         }
     }
+
+    /* Calibration is available only for sources that support it. */
+
+    calibration_dialog_install(
+        GTK_WINDOW(window),
+        GTK_HEADER_BAR(headerbar),
+        controller);
 
     /* Sidebar visibility button. */
 

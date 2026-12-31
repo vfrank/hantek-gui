@@ -684,3 +684,55 @@ void controller_set_status_label(
     update_acquisition_status(controller);
 }
 
+
+acquisition_mode_t controller_get_acquisition_mode(
+    const controller_t *controller)
+{
+    if (!controller)
+        return ACQUISITION_STOPPED;
+
+    return acquisition_worker_get_mode(controller->worker);
+}
+
+
+bool controller_supports_calibration(
+    const controller_t *controller)
+{
+    return controller &&
+        acquisition_worker_supports_calibration(controller->worker);
+}
+
+
+int controller_request_calibration(
+    controller_t *controller,
+    acquisition_calibration_kind_t kind)
+{
+    if (!controller)
+        return ACQUISITION_ERR_INVALID_PARAMETER;
+
+    return acquisition_worker_request_calibration(
+        controller->worker, kind);
+}
+
+
+bool controller_get_calibration_status(
+    const controller_t *controller,
+    acquisition_calibration_status_t *status)
+{
+    return controller &&
+        acquisition_worker_get_calibration_status(
+            controller->worker, status);
+}
+
+
+bool controller_calibration_active(
+    const controller_t *controller)
+{
+    acquisition_calibration_status_t status;
+
+    if (!controller_get_calibration_status(controller, &status))
+        return false;
+
+    return status.state == ACQUISITION_CALIBRATION_PENDING ||
+           status.state == ACQUISITION_CALIBRATION_RUNNING;
+}

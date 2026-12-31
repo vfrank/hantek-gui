@@ -5,6 +5,7 @@
 #include "acquisition_config.h"
 #include "waveform_mailbox.h"
 #include "source_simulator.h"
+#include "source_mock.h"
 
 #define TEST_TIMEOUT_US (3 * G_TIME_SPAN_SECOND)
 #define QUIET_PERIOD_US 100000
@@ -528,6 +529,298 @@ static void test_restart(
         ==, target);
 }
 
+typedef struct {
+
+    waveform_mailbox_t mailbox;
+    source_mock_t mock;
+    acquisition_worker_t *worker;
+
+} calibration_fixture_t;
+
+
+static void calibration_setup(
+    calibration_fixture_t *fixture, gconstpointer user_data)
+{
+    (void)user_data;
+
+    waveform_mailbox_init(&fixture->mailbox);
+    source_mock_init(&fixture->mock);
+
+    acquisition_source_t source =
+        source_mock_get_source(&fixture->mock);
+
+    fixture->worker = acquisition_worker_create(
+        &fixture->mailbox, &source);
+
+    g_assert_nonnull(fixture->worker);
+    g_assert_true(acquisition_worker_start(fixture->worker));
+}
+
+
+static void calibration_teardown(
+    calibration_fixture_t *fixture, gconstpointer user_data)
+{
+    (void)user_data;
+
+    g_atomic_int_set(&fixture->mock.calibration_blocked, 0);
+    g_atomic_int_set(&fixture->mock.capture_blocked, 0);
+    acquisition_worker_destroy(fixture->worker);
+    waveform_mailbox_destroy(&fixture->mailbox);
+}
+
+
+static acquisition_calibration_status_t wait_for_calibration(
+    calibration_fixture_t *fixture,
+    acquisition_calibration_state_t expected)
+{
+    gint64 deadline = g_get_monotonic_time() + TEST_TIMEOUT_US;
+
+    for (;;) {
+
+        acquisition_calibration_status_t status;
+        g_assert_true(acquisition_worker_get_calibration_status(
+            fixture->worker, &status));
+
+        if (status.state == expected)
+            return status;
+
+        g_assert_true(status.state == ACQUISITION_CALIBRATION_PENDING ||
+                      status.state == ACQUISITION_CALIBRATION_RUNNING);
+
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_usleep(1000);
+    }
+}
+
+
+static void wait_for_calls(gint *counter, int count)
+{
+    gint64 deadline = g_get_monotonic_time() + TEST_TIMEOUT_US;
+
+    while (g_atomic_int_get(counter) < count) {
+
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_usleep(1000);
+    }
+}
+
+
+static void test_calibration_success(
+    calibration_fixture_t *fixture, gconstpointer user_data)
+{
+    (void)user_data;
+    acquisition_worker_t *worker = fixture->worker;
+    source_mock_t *mock = &fixture->mock;
+
+    g_assert_true(acquisition_worker_supports_calibration(worker));
+
+    acquisition_calibration_status_t status;
+    g_assert_true(acquisition_worker_get_calibration_status(worker, &status));
+    g_assert_cmpint(status.state, ==, ACQUISITION_CALIBRATION_IDLE);
+
+    /* No prior acquisition: opening while STOPPED must work. */
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_QUICK), ==, ACQUISITION_OK);
+
+    status = wait_for_calibration(fixture, ACQUISITION_CALIBRATION_SUCCEEDED);
+    g_assert_true(status.result.committed);
+    g_assert_true(status.result.saved);
+    g_assert_true(status.restore_attempted);
+    g_assert_cmpint(status.restore_error, ==, ACQUISITION_OK);
+    g_assert_cmpint(status.kind, ==, ACQUISITION_CALIBRATION_QUICK);
+    g_assert_cmpint(g_atomic_int_get(&mock->open_calls), ==, 1);
+    g_assert_cmpint(g_atomic_int_get(&mock->configure_calls), ==, 1);
+    g_assert_cmpint(g_atomic_int_get(&mock->capture_calls), ==, 0);
+
+    /* Start normal acquisition, then request a full calibration. */
+    acquisition_worker_set_mode(worker, ACQUISITION_RUNNING);
+    wait_for_calls(&mock->capture_calls, 2);
+
+    g_atomic_int_set(&mock->calibration_blocked, 1);
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_FULL), ==, ACQUISITION_OK);
+
+    wait_for_calibration(fixture, ACQUISITION_CALIBRATION_RUNNING);
+    wait_for_calls(&mock->calibration_calls, 2);
+
+    g_assert_cmpint(g_atomic_int_get(&mock->calibration_kind),
+                    ==, ACQUISITION_CALIBRATION_FULL);
+
+    int captures = g_atomic_int_get(&mock->capture_calls);
+
+    /* Pending/running calibration excludes all acquisition commands. */
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_QUICK),
+        ==, ACQUISITION_ERR_INVALID_STATE);
+
+    acquisition_worker_set_mode(worker, ACQUISITION_RUNNING);
+    acquisition_worker_set_mode(worker, ACQUISITION_SINGLE);
+
+    acquisition_config_t config;
+    g_assert_true(acquisition_worker_get_config(worker, &config));
+    g_assert_false(acquisition_worker_set_config(worker, &config));
+
+    g_assert_cmpint(acquisition_worker_get_mode(worker),
+                    ==, ACQUISITION_STOPPED);
+    g_usleep(QUIET_PERIOD_US);
+    g_assert_cmpint(g_atomic_int_get(&mock->capture_calls), ==, captures);
+
+    g_atomic_int_set(&mock->calibration_blocked, 0);
+
+    status = wait_for_calibration(fixture, ACQUISITION_CALIBRATION_SUCCEEDED);
+    g_assert_true(status.result.saved);
+    g_assert_true(status.restore_attempted);
+    g_assert_cmpint(g_atomic_int_get(&mock->open_calls), ==, 1);
+    g_assert_cmpint(g_atomic_int_get(&mock->configure_calls), ==, 2);
+
+    g_usleep(QUIET_PERIOD_US);
+    g_assert_cmpint(g_atomic_int_get(&mock->capture_calls), ==, captures);
+
+    acquisition_worker_set_mode(worker, ACQUISITION_SINGLE);
+    wait_for_calls(&mock->capture_calls, captures + 1);
+    g_assert_cmpint(g_atomic_int_get(&mock->configure_calls), ==, 2);
+}
+
+
+static void test_calibration_pending(
+    calibration_fixture_t *fixture, gconstpointer user_data)
+{
+    (void)user_data;
+    acquisition_worker_t *worker = fixture->worker;
+    source_mock_t *mock = &fixture->mock;
+
+    /* Hold an in-flight capture while requesting calibration. */
+    g_atomic_int_set(&mock->capture_blocked, 1);
+    acquisition_worker_set_mode(worker, ACQUISITION_RUNNING);
+    wait_for_calls(&mock->capture_calls, 1);
+
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_FULL), ==, ACQUISITION_OK);
+
+    acquisition_calibration_status_t status;
+    g_assert_true(acquisition_worker_get_calibration_status(worker, &status));
+    g_assert_cmpint(status.state, ==, ACQUISITION_CALIBRATION_PENDING);
+    g_assert_cmpint(g_atomic_int_get(&mock->calibration_calls), ==, 0);
+
+    acquisition_worker_set_mode(worker, ACQUISITION_SINGLE);
+    g_assert_cmpint(acquisition_worker_get_mode(worker), ==, ACQUISITION_STOPPED);
+
+    g_atomic_int_set(&mock->capture_blocked, 0);
+    status = wait_for_calibration(fixture, ACQUISITION_CALIBRATION_SUCCEEDED);
+    g_assert_true(status.result.saved);
+
+    /* The obsolete in-flight frame must never reach the mailbox. */
+    waveform_data_t frame;
+    waveform_data_init(&frame);
+    uint64_t sequence = 0;
+    g_assert_false(waveform_mailbox_read_latest(
+        &fixture->mailbox, &frame, &sequence));
+    g_assert_cmpint(g_atomic_int_get(&mock->capture_calls), ==, 1);
+    g_assert_cmpint(g_atomic_int_get(&mock->calibration_calls), ==, 1);
+}
+
+
+static void test_calibration_failure(
+    calibration_fixture_t *fixture, gconstpointer user_data)
+{
+    (void)user_data;
+    acquisition_worker_t *worker = fixture->worker;
+    source_mock_t *mock = &fixture->mock;
+
+    g_atomic_int_set(&mock->next_calibration_error, ACQUISITION_ERR_TIMEOUT);
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_FULL), ==, ACQUISITION_OK);
+
+    acquisition_calibration_status_t status =
+        wait_for_calibration(fixture, ACQUISITION_CALIBRATION_FAILED);
+
+    g_assert_cmpint(status.error, ==, ACQUISITION_ERR_TIMEOUT);
+    g_assert_false(status.result.committed);
+    g_assert_false(status.result.saved);
+    g_assert_true(status.restore_attempted);
+    g_assert_cmpint(status.restore_error, ==, ACQUISITION_OK);
+    g_assert_cmpint(g_atomic_int_get(&mock->close_calls), ==, 0);
+
+    /* A save failure is distinct from a measurement failure. */
+    g_atomic_int_set(&mock->next_save_error, ACQUISITION_ERR_IO);
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_QUICK), ==, ACQUISITION_OK);
+
+    status = wait_for_calibration(fixture, ACQUISITION_CALIBRATION_FAILED);
+    g_assert_cmpint(status.error, ==, ACQUISITION_ERR_IO);
+    g_assert_true(status.result.committed);
+    g_assert_false(status.result.saved);
+    g_assert_true(status.restore_attempted);
+    g_assert_cmpint(status.restore_error, ==, ACQUISITION_OK);
+    g_assert_cmpint(g_atomic_int_get(&mock->capture_calls), ==, 0);
+
+    /* A failed job can be retried. */
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_QUICK), ==, ACQUISITION_OK);
+    status = wait_for_calibration(fixture, ACQUISITION_CALIBRATION_SUCCEEDED);
+    g_assert_true(status.result.saved);
+}
+
+
+static void test_calibration_recovery(
+    calibration_fixture_t *fixture, gconstpointer user_data)
+{
+    (void)user_data;
+    acquisition_worker_t *worker = fixture->worker;
+    source_mock_t *mock = &fixture->mock;
+
+    /* Open failure: no calibration operation is called. */
+    g_atomic_int_set(&mock->next_open_error, ACQUISITION_ERR_DISCONNECTED);
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_FULL), ==, ACQUISITION_OK);
+
+    acquisition_calibration_status_t status =
+        wait_for_calibration(fixture, ACQUISITION_CALIBRATION_FAILED);
+    g_assert_cmpint(status.error, ==, ACQUISITION_ERR_DISCONNECTED);
+    g_assert_false(status.restore_attempted);
+    g_assert_cmpint(g_atomic_int_get(&mock->calibration_calls), ==, 0);
+
+    /* Calibration transport failure: close, no unsafe reconfigure. */
+    g_atomic_int_set(&mock->next_calibration_error, ACQUISITION_ERR_IO);
+    g_atomic_int_set(&mock->next_calibration_recovery, 1);
+
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_FULL), ==, ACQUISITION_OK);
+    status = wait_for_calibration(fixture, ACQUISITION_CALIBRATION_FAILED);
+    g_assert_true(status.result.recovery_required);
+    g_assert_false(status.restore_attempted);
+    g_assert_cmpint(g_atomic_int_get(&mock->close_calls), ==, 1);
+
+    /* Configuration restore failure does not hide a successful save. */
+    g_atomic_int_set(&mock->next_configure_error, ACQUISITION_ERR_IO);
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        worker, ACQUISITION_CALIBRATION_QUICK), ==, ACQUISITION_OK);
+    status = wait_for_calibration(fixture, ACQUISITION_CALIBRATION_FAILED);
+    g_assert_cmpint(status.error, ==, ACQUISITION_OK);
+    g_assert_true(status.result.saved);
+    g_assert_true(status.restore_attempted);
+    g_assert_cmpint(status.restore_error, ==, ACQUISITION_ERR_IO);
+    g_assert_cmpint(g_atomic_int_get(&mock->close_calls), ==, 2);
+
+    /* Next Run reopens and configures the source normally. */
+    acquisition_worker_set_mode(worker, ACQUISITION_SINGLE);
+    wait_for_calls(&mock->capture_calls, 1);
+    g_assert_cmpint(g_atomic_int_get(&mock->open_calls), ==, 4);
+}
+
+
+static void test_calibration_unsupported(
+    fixture_t *fixture, gconstpointer user_data)
+{
+    (void)user_data;
+    g_assert_false(acquisition_worker_supports_calibration(fixture->worker));
+    g_assert_cmpint(acquisition_worker_request_calibration(
+        fixture->worker, ACQUISITION_CALIBRATION_FULL),
+        ==, ACQUISITION_ERR_UNSUPPORTED);
+    assert_no_new_frames(fixture);
+}
+
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -580,6 +873,41 @@ int main(int argc, char **argv)
         fixture_setup,
         test_restart,
         fixture_teardown);
+
+    g_test_add(
+        "/acquisition/calibration_unsupported",
+        fixture_t, NULL,
+        fixture_setup,
+        test_calibration_unsupported,
+        fixture_teardown);
+
+    g_test_add(
+        "/acquisition/calibration_success",
+        calibration_fixture_t, NULL,
+        calibration_setup,
+        test_calibration_success,
+        calibration_teardown);
+
+    g_test_add(
+        "/acquisition/calibration_pending",
+        calibration_fixture_t, NULL,
+        calibration_setup,
+        test_calibration_pending,
+        calibration_teardown);
+
+    g_test_add(
+        "/acquisition/calibration_failure",
+        calibration_fixture_t, NULL,
+        calibration_setup,
+        test_calibration_failure,
+        calibration_teardown);
+
+    g_test_add(
+        "/acquisition/calibration_recovery",
+        calibration_fixture_t, NULL,
+        calibration_setup,
+        test_calibration_recovery,
+        calibration_teardown);
 
     return g_test_run();
 }

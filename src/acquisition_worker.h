@@ -27,6 +27,49 @@ typedef enum {
 
 } acquisition_status_t;
 
+
+typedef enum {
+
+    ACQUISITION_CALIBRATION_IDLE = 0,
+    ACQUISITION_CALIBRATION_PENDING,
+    ACQUISITION_CALIBRATION_RUNNING,
+    ACQUISITION_CALIBRATION_SUCCEEDED,
+    ACQUISITION_CALIBRATION_FAILED,
+    ACQUISITION_CALIBRATION_CANCELLED
+
+} acquisition_calibration_state_t;
+
+
+typedef struct {
+
+    acquisition_calibration_state_t state;
+    acquisition_calibration_kind_t kind;
+
+    /* Calibration/save error and separate configuration restore error. */
+    int error;
+    int restore_error;
+    bool restore_attempted;
+    acquisition_calibration_result_t result;
+
+} acquisition_calibration_status_t;
+
+
+/*
+ * Lifecycle calls are owned by the application thread.
+ * Request is asynchronous. Stop acquisition and ground the inputs
+ * before requesting calibration. No cancellation of a running job.
+ */
+bool acquisition_worker_supports_calibration(
+    acquisition_worker_t *worker);
+
+int acquisition_worker_request_calibration(
+    acquisition_worker_t *worker,
+    acquisition_calibration_kind_t kind);
+
+bool acquisition_worker_get_calibration_status(
+    acquisition_worker_t *worker,
+    acquisition_calibration_status_t *status);
+
 acquisition_worker_t *acquisition_worker_create(
     waveform_mailbox_t *mailbox,
     const acquisition_source_t *source);

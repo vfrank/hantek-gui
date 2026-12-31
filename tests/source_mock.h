@@ -12,10 +12,17 @@ typedef struct {
     gint close_calls;
     gint configure_calls;
     gint capture_calls;
+    gint capture_blocked;
+    gint calibration_calls;
+    gint calibration_kind;
+    gint calibration_blocked;
 
     gint next_open_error;
     gint next_configure_error;
     gint next_capture_error;
+    gint next_calibration_error;
+    gint next_save_error;
+    gint next_calibration_recovery;
 
     bool opened;
     bool configured;
