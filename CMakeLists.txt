@@ -28,46 +28,11 @@ if(NOT SCOPE_BACKEND_SIMULATOR AND NOT SCOPE_BACKEND_HANTEK)
 endif()
 
 if(SCOPE_BACKEND_HANTEK)
-    pkg_check_modules(
-        LIBUSB REQUIRED
-        IMPORTED_TARGET libusb-1.0
-    )
-
-    set(
-        HANTEK_ROOT
-        "${CMAKE_CURRENT_SOURCE_DIR}/../libhantek"
-        CACHE PATH
-        "Path to libhantek project"
-    )
-
-    set(
-        HANTEK_LIBRARY
-        "${HANTEK_ROOT}/build/libhantek.a"
-        CACHE FILEPATH
-        "Path to libhantek static library"
-    )
-
-    if(NOT EXISTS "${HANTEK_LIBRARY}")
-        message(FATAL_ERROR
-            "libhantek not found: ${HANTEK_LIBRARY}")
-    endif()
-
-    add_library(hantek STATIC IMPORTED)
-
-    set_target_properties(
-        hantek PROPERTIES
-
-        IMPORTED_LOCATION
-            "${HANTEK_LIBRARY}"
-
-        INTERFACE_INCLUDE_DIRECTORIES
-            "${HANTEK_ROOT}/include"
-    )
-
-    target_link_libraries(
-        hantek INTERFACE
-        PkgConfig::LIBUSB
-        m
+    # Installed packages are found through the normal CMake search paths.
+    # A sibling development build is only a convenience hint; explicit
+    # libhantek_DIR or CMAKE_PREFIX_PATH can select another location.
+    find_package(libhantek 0.1 CONFIG REQUIRED
+        HINTS "${CMAKE_CURRENT_SOURCE_DIR}/../libhantek/build"
     )
 endif()
 
@@ -97,7 +62,7 @@ endif()
 
 if(SCOPE_BACKEND_HANTEK)
     target_sources(scope_backends PRIVATE src/source_hantek.c)
-    target_link_libraries(scope_backends PRIVATE hantek)
+    target_link_libraries(scope_backends PRIVATE libhantek::hantek)
 endif()
 
 add_executable(scope-gui
