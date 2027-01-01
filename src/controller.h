@@ -124,6 +124,10 @@ void controller_set_measurement_panel(
     controller_t *controller,
     GtkWidget *panel);
 
+void controller_set_spectrum_view(
+    controller_t *controller,
+    GtkWidget *view);
+
 void controller_set_status_label(
     controller_t *controller,
     GtkLabel *label);

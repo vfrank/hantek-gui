@@ -1,0 +1,180 @@
+#include "spectrum_model.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define TWO_PI 6.283185307179586476925286766559
+#define CHECK(expr) do {                              \
+    if (!(expr)) {                                    \
+        fprintf(stderr, "%s:%d: CHECK failed: %s\n", \
+                __FILE__, __LINE__, #expr);            \
+        exit(EXIT_FAILURE);                           \
+    }                                                 \
+} while (0)
+#define CLOSE(a,b,tol) CHECK(fabs((a)-(b)) <= (tol))
+
+static spectrum_model_t model;
+static waveform_data_t data;
+static waveform_display_t display;
+
+static void reset(void)
+{
+    model = (spectrum_model_t){0};
+    waveform_display_init(&display);
+    waveform_data_init(&data);
+}
+
+static void fill(unsigned ch, unsigned bin, double peak, double offset)
+{
+    data.sample_count = 4096;
+    data.sample_interval_s = 1.0 / 4096;
+    data.channels[ch].valid = true;
+
+    for (uint32_t i = 0; i < data.sample_count; ++i)
+        data.channels[ch].samples[i] = (float)(offset + peak *
+            sin(TWO_PI * bin * i / data.sample_count));
+}
+
+static bool update(uint64_t sequence, unsigned ch,
+    waveform_window_t window, bool remove_dc)
+{
+    return spectrum_model_update(&model, &data, &display,
+        sequence, ch, window, remove_dc);
+}
+
+static void test_availability(void)
+{
+    reset();
+    CHECK(update(0, 0, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_WAITING);
+    CHECK(!update(0, 0, WAVEFORM_WINDOW_HANN, true));
+
+    CHECK(update(0, 1, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_CHANNEL_DISABLED);
+
+    display.channels[1].visible = true;
+    fill(0, 100, 0.5, 0.0);
+    CHECK(update(1, 1, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_NO_CHANNEL_DATA);
+
+    fill(1, 120, 0.7, 0.0);
+    CHECK(update(2, 1, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_READY);
+    CLOSE(model.spectrum.amplitude_v[120], 0.7, 1e-7);
+
+    display.channels[1].visible = false;
+    CHECK(update(2, 1, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_CHANNEL_DISABLED);
+    display.channels[1].visible = true;
+    CHECK(update(2, 1, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_READY);
+
+    puts("test_availability: PASS");
+}
+
+static void test_frame_cache(void)
+{
+    reset();
+    fill(0, 100, 0.5, 0.0);
+    CHECK(update(1, 0, WAVEFORM_WINDOW_HANN, true));
+    CLOSE(model.spectrum.amplitude_v[100], 0.5, 1e-7);
+
+    /* Deliberately change the input without advancing the sequence:
+     * a real mailbox cannot do this. Verifies cache hits.
+     */
+    fill(0, 100, 0.8, 0.0);
+    CHECK(!update(1, 0, WAVEFORM_WINDOW_HANN, true));
+    CLOSE(model.spectrum.amplitude_v[100], 0.5, 1e-7);
+
+    CHECK(update(2, 0, WAVEFORM_WINDOW_HANN, true));
+    CLOSE(model.spectrum.amplitude_v[100], 0.8, 1e-7);
+    CHECK(!update(2, 0, WAVEFORM_WINDOW_HANN, true));
+
+    puts("test_frame_cache: PASS");
+}
+
+static void test_controls_while_stopped(void)
+{
+    reset();
+    fill(0, 100, 0.3, 0.2);
+    fill(1, 200, 0.6, 0.1);
+    display.channels[1].visible = true;
+    CHECK(update(9, 0, WAVEFORM_WINDOW_RECTANGULAR, false));
+    CLOSE(model.spectrum.amplitude_v[0], 0.2, 1e-7);
+    CLOSE(model.spectrum.amplitude_v[100], 0.3, 1e-7);
+    CLOSE(model.spectrum.amplitude_v[101], 0.0, 1e-7);
+
+    CHECK(update(9, 0, WAVEFORM_WINDOW_HANN, false));
+    CLOSE(model.spectrum.amplitude_v[101], 0.15, 1e-7);
+
+    CHECK(update(9, 0, WAVEFORM_WINDOW_HANN, true));
+    CLOSE(model.spectrum.amplitude_v[0], 0.0, 1e-12);
+
+    CHECK(update(9, 1, WAVEFORM_WINDOW_HANN, true));
+    CLOSE(model.spectrum.amplitude_v[200], 0.6, 1e-7);
+    CLOSE(model.spectrum.amplitude_v[100], 0.0, 1e-7);
+
+    puts("test_controls_while_stopped: PASS");
+}
+
+static void test_probe_and_scale(void)
+{
+    reset();
+    fill(0, 100, 0.3, 0);
+    CHECK(update(1, 0, WAVEFORM_WINDOW_HANN, true));
+    CLOSE(model.peak_connector_v, 0.3, 1e-7);
+    CLOSE(spectrum_model_voltage_max(&model), 0.5, 1e-12);
+
+    fill(0, 100, 0.7, 0); /* Keep sequence: FFT must not rerun. */
+    display.channels[0].probe_factor = 10;
+    CHECK(update(1, 0, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.probe_factor == 10);
+    CLOSE(model.peak_connector_v, 0.3, 1e-7);
+    CLOSE(spectrum_model_voltage_max(&model), 5.0, 1e-12);
+    CHECK(!update(1, 0, WAVEFORM_WINDOW_HANN, true));
+
+    display.channels[0].volts_per_div = 2.0;
+    display.channels[0].zero_position_div = 1.0;
+    CHECK(!update(1, 0, WAVEFORM_WINDOW_HANN, true));
+
+    fill(0, 100, 0.0, 0.0);
+    CHECK(update(2, 0, WAVEFORM_WINDOW_HANN, true));
+    CHECK(spectrum_model_voltage_max(&model) > 0.0);
+
+    puts("test_probe_and_scale: PASS");
+}
+
+static void test_invalid_and_recovery(void)
+{
+    reset();
+    fill(0, 100, 0.5, 0.0);
+    CHECK(update(1, 0, WAVEFORM_WINDOW_HANN, true));
+    CHECK(update(1, 4, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_INVALID_DATA);
+    CHECK(update(1, 0, WAVEFORM_WINDOW_COUNT, true));
+    CHECK(model.status == SPECTRUM_INVALID_DATA);
+    CHECK(update(1, 0, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_READY);
+
+    data.channels[0].samples[0] = NAN;
+    CHECK(update(2, 0, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_INVALID_DATA);
+    fill(0, 100, 0.5, 0.0);
+    CHECK(update(3, 0, WAVEFORM_WINDOW_HANN, true));
+    CHECK(model.status == SPECTRUM_READY);
+    CLOSE(model.spectrum.amplitude_v[100], 0.5, 1e-7);
+
+    puts("test_invalid_and_recovery: PASS");
+}
+
+int main(void)
+{
+    test_availability();
+    test_frame_cache();
+    test_controls_while_stopped();
+    test_probe_and_scale();
+    test_invalid_and_recovery();
+    puts("\nAll spectrum model tests passed.");
+    return EXIT_SUCCESS;
+}

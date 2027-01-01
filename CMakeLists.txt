@@ -71,6 +71,11 @@ add_executable(hantek-gui
     src/waveform_measurements.c
     src/waveform_cursors.c
     src/waveform_zoom.c
+    src/waveform_spectrum.c
+    src/spectrum_model.c
+    src/spectrum_axes.c
+    src/spectrum_markers.c
+    src/spectrum_view.c
     src/app_settings.c
     src/measurement_panel.c
     src/measurement_format.c
@@ -288,3 +293,44 @@ target_include_directories(test_app_settings PRIVATE src)
 target_link_libraries(test_app_settings PRIVATE PkgConfig::GLIB m)
 target_compile_options(test_app_settings PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME app_settings COMMAND test_app_settings)
+
+add_executable(test_waveform_spectrum
+    tests/test_waveform_spectrum.c
+    src/waveform_spectrum.c
+)
+target_include_directories(test_waveform_spectrum PRIVATE src)
+target_link_libraries(test_waveform_spectrum PRIVATE m)
+target_compile_options(test_waveform_spectrum PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME waveform_spectrum COMMAND test_waveform_spectrum)
+
+add_executable(test_spectrum_model
+    tests/test_spectrum_model.c
+    src/spectrum_model.c
+    src/spectrum_axes.c
+    src/waveform_spectrum.c
+    src/waveform_data.c
+)
+target_include_directories(test_spectrum_model PRIVATE src)
+target_link_libraries(test_spectrum_model PRIVATE m)
+target_compile_options(test_spectrum_model PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME spectrum_model COMMAND test_spectrum_model)
+
+add_executable(test_spectrum_axes
+    tests/test_spectrum_axes.c
+    src/spectrum_axes.c
+)
+target_include_directories(test_spectrum_axes PRIVATE src)
+target_link_libraries(test_spectrum_axes PRIVATE m)
+target_compile_options(test_spectrum_axes PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME spectrum_axes COMMAND test_spectrum_axes)
+
+add_executable(test_spectrum_markers
+    tests/test_spectrum_markers.c
+    src/spectrum_markers.c
+    src/spectrum_axes.c
+    src/waveform_spectrum.c
+)
+target_include_directories(test_spectrum_markers PRIVATE src)
+target_link_libraries(test_spectrum_markers PRIVATE m)
+target_compile_options(test_spectrum_markers PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME spectrum_markers COMMAND test_spectrum_markers)

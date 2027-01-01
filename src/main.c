@@ -1,6 +1,7 @@
 #include <gtk/gtk.h>
 
 #include "waveform_view.h"
+#include "spectrum_view.h"
 #include "waveform_data.h"
 #include "waveform_simulator.h"
 #include "controller.h"
@@ -19,6 +20,9 @@ typedef struct {
     app_settings_t settings;
     controller_t *controller;
     GtkWidget *measurements;
+    GtkStack *display_stack;
+    GtkWidget *measurements_toggle;
+    GtkWidget *cursors_toggle;
     GtkWidget *controls;
     GtkWidget *channels[WAVEFORM_MAX_CHANNELS];
 } window_settings_t;
@@ -146,6 +150,20 @@ static void on_measurements_toggled(
         gtk_toggle_button_get_active(button));
 }
 
+
+static void on_spectrum_toggled(
+    GtkToggleButton *button, gpointer user_data)
+{
+    window_settings_t *session = user_data;
+    const bool spectrum = gtk_toggle_button_get_active(button);
+
+    gtk_stack_set_visible_child_name(session->display_stack,
+        spectrum ? "spectrum" : "waveform");
+
+    /* Preserve toggle states and the waveform panel arrangement. */
+    gtk_widget_set_sensitive(session->measurements_toggle, !spectrum);
+    gtk_widget_set_sensitive(session->cursors_toggle, !spectrum);
+}
 
 static void on_cursors_toggled(
     GtkToggleButton *button, gpointer user_data)
@@ -353,11 +371,20 @@ static void on_activate(
         GTK_WINDOW(window),
         root);
 
-    /* Waveform and measurement panel share the left column. */
+    /* Waveform and spectrum use the same plotting space. */
+    GtkWidget *display_stack = gtk_stack_new();
+    session->display_stack = GTK_STACK(display_stack);
+    gtk_stack_set_hhomogeneous(session->display_stack, FALSE);
+    gtk_stack_set_vhomogeneous(session->display_stack, FALSE);
+    gtk_widget_set_hexpand(display_stack, TRUE);
+    gtk_widget_set_vexpand(display_stack, TRUE);
+    gtk_box_append(GTK_BOX(root), display_stack);
+
+    /* Waveform and measurement panel share one page. */
     GtkWidget *display_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_hexpand(display_box, TRUE);
     gtk_widget_set_vexpand(display_box, TRUE);
-    gtk_box_append(GTK_BOX(root), display_box);
+    gtk_stack_add_named(session->display_stack, display_box, "waveform");
 
     /* Waveform view. */
 
@@ -411,6 +438,7 @@ static void on_activate(
 
     GtkWidget *measurements_toggle =
         gtk_toggle_button_new_with_label("Meas");
+    session->measurements_toggle = measurements_toggle;
 
     gtk_widget_set_tooltip_text(measurements_toggle,
         "Show or hide waveform measurements");
@@ -425,6 +453,7 @@ static void on_activate(
     /* Time cursors are independent of channel voltage cursors. */
     GtkWidget *cursors_toggle =
         gtk_toggle_button_new_with_label("Time cursors");
+    session->cursors_toggle = cursors_toggle;
 
     gtk_widget_set_tooltip_text(cursors_toggle,
         "Show or hide time cursors T1 and T2");
@@ -434,6 +463,19 @@ static void on_activate(
     gtk_header_bar_pack_end(GTK_HEADER_BAR(headerbar), cursors_toggle);
     g_signal_connect(cursors_toggle, "toggled",
         G_CALLBACK(on_cursors_toggled), controller);
+
+    /* Spectrum page. Both views consume the same acquired frame. */
+    GtkWidget *spectrum = spectrum_view_new();
+    gtk_stack_add_named(session->display_stack, spectrum, "spectrum");
+    gtk_stack_set_visible_child_name(session->display_stack, "waveform");
+    controller_set_spectrum_view(controller, spectrum);
+
+    GtkWidget *fft_toggle = gtk_toggle_button_new_with_label("FFT");
+    gtk_widget_set_tooltip_text(fft_toggle,
+        "Switch between waveform and spectrum");
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(headerbar), fft_toggle);
+    g_signal_connect(fft_toggle, "toggled",
+        G_CALLBACK(on_spectrum_toggled), session);
 
     /* Collapsible sidebar. */
 
