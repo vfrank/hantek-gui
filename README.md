@@ -1,4 +1,5 @@
 # scope-gui
+[![CI](https://github.com/vfrank/scope-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/vfrank/scope-gui/actions/workflows/ci.yml)
 
 A native Linux oscilloscope application written in C11 using GTK 4 and Cairo, with a hardware-independent acquisition interface.
 
