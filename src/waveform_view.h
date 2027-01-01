@@ -5,6 +5,7 @@
 
 #include "waveform_data.h"
 #include "waveform_cursors.h"
+#include "waveform_math.h"
 
 GtkWidget *waveform_view_new(void);
 
@@ -64,6 +65,10 @@ bool waveform_view_set_cursors(
 
 bool waveform_view_get_cursors(
     GtkWidget *widget, waveform_cursors_t *cursors);
+
+/* The virtual math channel is independent of acquisition settings. */
+bool waveform_view_set_math(GtkWidget *widget,
+    const waveform_math_config_t *config);
 
 /* Software navigation is enabled only for stopped acquisition. */
 void waveform_view_set_zoom_allowed(GtkWidget *widget, bool allowed);

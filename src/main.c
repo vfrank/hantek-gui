@@ -1,7 +1,9 @@
 #include <gtk/gtk.h>
 
 #include "waveform_view.h"
+#include "math_controls.h"
 #include "spectrum_view.h"
+#include "xy_view.h"
 #include "waveform_data.h"
 #include "waveform_simulator.h"
 #include "controller.h"
@@ -23,6 +25,9 @@ typedef struct {
     GtkStack *display_stack;
     GtkWidget *measurements_toggle;
     GtkWidget *cursors_toggle;
+    GtkWidget *fft_toggle;
+    GtkWidget *xy_toggle;
+    bool switching_view;
     GtkWidget *controls;
     GtkWidget *channels[WAVEFORM_MAX_CHANNELS];
 } window_settings_t;
@@ -151,18 +156,29 @@ static void on_measurements_toggled(
 }
 
 
-static void on_spectrum_toggled(
+static void on_analysis_view_toggled(
     GtkToggleButton *button, gpointer user_data)
 {
     window_settings_t *session = user_data;
-    const bool spectrum = gtk_toggle_button_get_active(button);
+    if (session->switching_view)
+        return;
 
+    session->switching_view = true;
+    if (gtk_toggle_button_get_active(button)) {
+        GtkWidget *other = GTK_WIDGET(button) == session->fft_toggle
+            ? session->xy_toggle : session->fft_toggle;
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(other), FALSE);
+    }
+
+    const bool fft = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(session->fft_toggle));
+    const bool xy = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(session->xy_toggle));
     gtk_stack_set_visible_child_name(session->display_stack,
-        spectrum ? "spectrum" : "waveform");
+        fft ? "spectrum" : xy ? "xy" : "waveform");
 
-    /* Preserve toggle states and the waveform panel arrangement. */
-    gtk_widget_set_sensitive(session->measurements_toggle, !spectrum);
-    gtk_widget_set_sensitive(session->cursors_toggle, !spectrum);
+    /* Preserve toggle states and the time-domain panel arrangement. */
+    gtk_widget_set_sensitive(session->measurements_toggle, !fft && !xy);
+    gtk_widget_set_sensitive(session->cursors_toggle, !fft && !xy);
+    session->switching_view = false;
 }
 
 static void on_cursors_toggled(
@@ -294,6 +310,15 @@ static gint on_handle_local_options(
     *use_hantek =
         g_variant_dict_contains(
             options, "hantek");
+
+#if !HANTEK_GUI_WITH_HANTEK
+    if (*use_hantek) {
+        g_printerr("Hantek support is not available in this build. "
+                   "Rebuild with -DHANTEK_GUI_WITH_HANTEK=ON "
+                   "or omit --hantek to use the simulator.\n");
+        return 1;
+    }
+#endif
 
     return -1;
 }
@@ -470,12 +495,23 @@ static void on_activate(
     gtk_stack_set_visible_child_name(session->display_stack, "waveform");
     controller_set_spectrum_view(controller, spectrum);
 
+    GtkWidget *xy = xy_view_new();
+    gtk_stack_add_named(session->display_stack, xy, "xy");
+    controller_set_xy_view(controller, xy);
+
     GtkWidget *fft_toggle = gtk_toggle_button_new_with_label("FFT");
+    GtkWidget *xy_toggle = gtk_toggle_button_new_with_label("XY");
+    session->fft_toggle = fft_toggle;
+    session->xy_toggle = xy_toggle;
     gtk_widget_set_tooltip_text(fft_toggle,
         "Switch between waveform and spectrum");
     gtk_header_bar_pack_end(GTK_HEADER_BAR(headerbar), fft_toggle);
+    gtk_widget_set_tooltip_text(xy_toggle, "Show simultaneous X/Y channel voltages");
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(headerbar), xy_toggle);
     g_signal_connect(fft_toggle, "toggled",
-        G_CALLBACK(on_spectrum_toggled), session);
+        G_CALLBACK(on_analysis_view_toggled), session);
+    g_signal_connect(xy_toggle, "toggled",
+        G_CALLBACK(on_analysis_view_toggled), session);
 
     /* Collapsible sidebar. */
 
@@ -585,6 +621,11 @@ static void on_activate(
         }
     }
 
+    /* Virtual math trace: no acquisition reconfiguration. */
+    GtkWidget *math = math_controls_new(waveform);
+    if (math)
+        gtk_box_append(GTK_BOX(controls), math);
+
     /* Calibration is available only for sources that support it. */
 
     calibration_dialog_install(
@@ -650,7 +691,11 @@ int main(int argc, char **argv)
         '\0',
         G_OPTION_FLAG_NONE,
         G_OPTION_ARG_NONE,
+#if HANTEK_GUI_WITH_HANTEK
         "Use real Hantek oscilloscope",
+#else
+        "Use real Hantek oscilloscope (not available in this build)",
+#endif
         NULL);
 
     g_signal_connect(

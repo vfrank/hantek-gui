@@ -38,6 +38,8 @@ typedef struct {
     waveform_display_t display;
     waveform_cursors_t cursors;
     waveform_zoom_t zoom;
+    waveform_math_config_t math_config;
+    waveform_math_result_t math_result;
     bool zoom_allowed;
     bool panning;
     bool pan_moved;
@@ -71,6 +73,15 @@ typedef struct {
     double drag_plot_height;
 
 } waveform_view_state_t;
+
+/* Orange distinguishes the virtual trace from all four sources. */
+static const double math_color[3] = {1.0, 0.45, 0.16};
+
+static void update_math(waveform_view_state_t *state)
+{
+    waveform_math_compute(&state->math_config, &state->data,
+        &state->display, &state->math_result);
+}
 
 static double voltage_to_y(
     const plot_area_t *area,
@@ -1197,6 +1208,38 @@ static void draw_trigger_marker(
     cairo_fill(cr);
 }
 
+static void draw_math_trace(cairo_t *cr, const plot_area_t *area,
+    const waveform_view_state_t *state)
+{
+    const waveform_math_result_t *result = &state->math_result;
+    if (result->status != WAVEFORM_MATH_READY ||
+        result->sample_count != state->data.sample_count)
+        return;
+
+    const double pixels_per_div = area->height / VERTICAL_DIVISIONS;
+    const double center = area->y + area->height / 2.0;
+    bool started = false;
+    cairo_set_source_rgb(cr, math_color[0], math_color[1], math_color[2]);
+    cairo_set_line_width(cr, 1.5);
+    for (uint32_t i = 0; i < result->sample_count; ++i) {
+        const double x = sample_to_x(area, &state->data, &state->display,
+            &state->zoom, i);
+        const double y = center - result->samples[i] / result->units_per_div *
+            pixels_per_div;
+        if (!isfinite(x) || !isfinite(y)) {
+            started = false;
+            continue;
+        }
+        if (!started) {
+            cairo_move_to(cr, x, y);
+            started = true;
+        } else {
+            cairo_line_to(cr, x, y);
+        }
+    }
+    cairo_stroke(cr);
+}
+
 static void draw_waveforms(
     cairo_t *cr,
     const plot_area_t *area,
@@ -1282,6 +1325,7 @@ static void draw_waveforms(
         cairo_stroke(cr);
     }
 
+    draw_math_trace(cr, area, state);
     cairo_restore(cr);
 }
 
@@ -1474,6 +1518,52 @@ static bool measure_view_cursors(
         &state->cursors, &effective, visible_origin, result);
 }
 
+static void draw_math_readout(cairo_t *cr, const plot_area_t *area,
+    double top, const waveform_view_state_t *state)
+{
+    if (!state->math_config.enabled)
+        return;
+
+    const waveform_math_result_t *r = &state->math_result;
+    const waveform_math_config_t *c = &state->math_config;
+    static const char *const operators[] = {"−", "+", "×"};
+    char text[96], scale[40];
+    if (r->status == WAVEFORM_MATH_READY) {
+        if (c->operation == WAVEFORM_MATH_MULTIPLY)
+            g_snprintf(scale, sizeof scale, "%.4g V²", r->units_per_div);
+        else
+            format_measurement(scale, sizeof scale, r->units_per_div, UNIT_VOLTS);
+        g_snprintf(text, sizeof text, "M: CH%u %s CH%u   %s/div",
+            c->source_a + 1, operators[c->operation], c->source_b + 1, scale);
+    } else if (r->status == WAVEFORM_MATH_SOURCE_DISABLED) {
+        g_snprintf(text, sizeof text, "M: enable CH%u and CH%u",
+            c->source_a + 1, c->source_b + 1);
+    } else if (r->status == WAVEFORM_MATH_NO_DATA) {
+        g_snprintf(text, sizeof text, "M: waiting for source data");
+    } else {
+        g_snprintf(text, sizeof text, "M: invalid source data");
+    }
+
+    cairo_text_extents_t extents;
+    cairo_text_extents(cr, text, &extents);
+    if (extents.width + 20.0 > area->width && r->status == WAVEFORM_MATH_READY) {
+        g_snprintf(text, sizeof text, "M: %s/div", scale);
+        cairo_text_extents(cr, text, &extents);
+    }
+    if (extents.width + 20.0 > area->width ||
+        top + 19.0 > area->y + area->height)
+        return;
+
+    const double x = area->x + 5.0;
+    cairo_set_source_rgba(cr, 0.03, 0.05, 0.07, 0.94);
+    cairo_rectangle(cr, x, top, extents.width + 10.0, 19.0);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, math_color[0], math_color[1], math_color[2]);
+    cairo_move_to(cr, x + 5.0 - extents.x_bearing,
+        top + (19.0 - extents.height) / 2.0 - extents.y_bearing);
+    cairo_show_text(cr, text);
+}
+
 static void draw_cursor_readouts(
     cairo_t *cr, const plot_area_t *area,
     const waveform_view_state_t *state)
@@ -1481,7 +1571,7 @@ static void draw_cursor_readouts(
     const bool show_time = state->cursors.time_enabled;
     const bool show_voltage = voltage_cursors_visible(state);
 
-    if (!show_time && !show_voltage)
+    if (!show_time && !show_voltage && !state->math_config.enabled)
         return;
 
     waveform_cursor_measurements_t result;
@@ -1527,10 +1617,11 @@ static void draw_cursor_readouts(
                 UNIT_VOLTS, result.voltage_valid}
         };
 
-        draw_cursor_readout_row(cr, area, top,
+        top = draw_cursor_readout_row(cr, area, top,
             fields, G_N_ELEMENTS(fields), channel_colors[ch]);
     }
 
+    draw_math_readout(cr, area, top, state);
     cairo_restore(cr);
 }
 
@@ -1627,6 +1718,7 @@ GtkWidget *waveform_view_new(void)
         g_new0(waveform_view_state_t, 1);
 
     waveform_data_init(&state->data);
+    waveform_math_config_init(&state->math_config);
 
     waveform_display_init(&state->display);
     waveform_cursors_init(&state->cursors);
@@ -1748,6 +1840,7 @@ void waveform_view_set_data(
         return;
 
     state->data = *data;
+    update_math(state);
     if (state->panning)
         gtk_widget_set_cursor_from_name(widget, NULL);
     state->panning = false;
@@ -1771,6 +1864,7 @@ void waveform_view_set_display(
         state->display.horizontal_position_div != display->horizontal_position_div;
 
     state->display = *display;
+    update_math(state);
 
     if (horizontal_changed) {
         if (state->panning)
@@ -1940,5 +2034,19 @@ bool waveform_view_get_cursors(GtkWidget *widget, waveform_cursors_t *cursors)
         return false;
 
     *cursors = state->cursors;
+    return true;
+}
+
+
+bool waveform_view_set_math(GtkWidget *widget,
+    const waveform_math_config_t *config)
+{
+    waveform_view_state_t *state = get_state(widget);
+    if (!state || !waveform_math_config_valid(config))
+        return false;
+
+    state->math_config = *config;
+    update_math(state);
+    gtk_widget_queue_draw(widget);
     return true;
 }

@@ -3,11 +3,14 @@
 #include "waveform_data.h"
 #include "measurement_panel.h"
 #include "spectrum_view.h"
+#include "xy_view.h"
 #include "waveform_mailbox.h"
 #include "acquisition_worker.h"
 #include "acquisition_config.h"
 #include "source_simulator.h"
+#if HANTEK_GUI_WITH_HANTEK
 #include "source_hantek.h"
+#endif
 
 #include <math.h>
 #include <stdint.h>
@@ -17,6 +20,7 @@ struct controller {
     GtkWidget *waveform;
     GtkWidget *measurement_panel;
     GtkWidget *spectrum_view;
+    GtkWidget *xy_view;
 
     GtkLabel *status_label;
     GtkButton *calibration_button;
@@ -44,7 +48,9 @@ struct controller {
 
     source_simulator_t simulator;
 
+#if HANTEK_GUI_WITH_HANTEK
     source_hantek_t hantek;
+#endif
 
     guint refresh_timer_id;
 };
@@ -407,6 +413,11 @@ static gboolean on_refresh_timer(
         spectrum_view_update(controller->spectrum_view,
             &controller->receive_frame, &controller->display,
             controller->last_sequence);
+    } else if (controller->xy_view &&
+        gtk_widget_get_mapped(controller->xy_view)) {
+        xy_view_update(controller->xy_view,
+            &controller->receive_frame, &controller->display,
+            controller->last_sequence);
     } else {
         measurement_panel_update(controller->measurement_panel,
             &controller->receive_frame, &controller->display,
@@ -485,6 +496,11 @@ controller_t *controller_create_with_settings(
     if (!waveform)
         return NULL;
 
+#if !HANTEK_GUI_WITH_HANTEK
+    if (use_hantek)
+        return NULL;
+#endif
+
     app_settings_t defaults;
     if (!settings) {
         app_settings_init(&defaults, use_hantek);
@@ -514,6 +530,7 @@ controller_t *controller_create_with_settings(
 
     acquisition_source_t source;
 
+#if HANTEK_GUI_WITH_HANTEK
     if (use_hantek) {
 
         source_hantek_init(
@@ -522,8 +539,9 @@ controller_t *controller_create_with_settings(
         source = source_hantek_get_source(
             &controller->hantek);
 
-    } else {
-
+    } else
+#endif
+    {
         source_simulator_init(
             &controller->simulator);
 
@@ -654,6 +672,7 @@ void controller_destroy(
           &controller->calibration_button);
     g_clear_object(&controller->measurement_panel);
     g_clear_object(&controller->spectrum_view);
+    g_clear_object(&controller->xy_view);
 
     /* Disconnect waveform callbacks. */
 
@@ -1088,4 +1107,11 @@ void controller_set_spectrum_view(
         return;
 
     g_set_object(&controller->spectrum_view, view);
+}
+
+
+void controller_set_xy_view(controller_t *controller, GtkWidget *view)
+{
+    if (controller)
+        g_set_object(&controller->xy_view, view);
 }

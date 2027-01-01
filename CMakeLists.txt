@@ -19,47 +19,52 @@ pkg_check_modules(CAIRO REQUIRED
     IMPORTED_TARGET cairo
 )
 
-pkg_check_modules(
-    LIBUSB REQUIRED
-    IMPORTED_TARGET libusb-1.0
-)
+option(HANTEK_GUI_WITH_HANTEK
+    "Build support for Hantek USB oscilloscopes" ON)
 
-set(
-    HANTEK_ROOT
-    "${CMAKE_CURRENT_SOURCE_DIR}/../libhantek"
-    CACHE PATH
-    "Path to libhantek project"
-)
+if(HANTEK_GUI_WITH_HANTEK)
+    pkg_check_modules(
+        LIBUSB REQUIRED
+        IMPORTED_TARGET libusb-1.0
+    )
 
-set(
-    HANTEK_LIBRARY
-    "${HANTEK_ROOT}/build/libhantek.a"
-    CACHE FILEPATH
-    "Path to libhantek static library"
-)
+    set(
+        HANTEK_ROOT
+        "${CMAKE_CURRENT_SOURCE_DIR}/../libhantek"
+        CACHE PATH
+        "Path to libhantek project"
+    )
 
-if(NOT EXISTS "${HANTEK_LIBRARY}")
-    message(FATAL_ERROR
-        "libhantek not found: ${HANTEK_LIBRARY}")
+    set(
+        HANTEK_LIBRARY
+        "${HANTEK_ROOT}/build/libhantek.a"
+        CACHE FILEPATH
+        "Path to libhantek static library"
+    )
+
+    if(NOT EXISTS "${HANTEK_LIBRARY}")
+        message(FATAL_ERROR
+            "libhantek not found: ${HANTEK_LIBRARY}")
+    endif()
+
+    add_library(hantek STATIC IMPORTED)
+
+    set_target_properties(
+        hantek PROPERTIES
+
+        IMPORTED_LOCATION
+            "${HANTEK_LIBRARY}"
+
+        INTERFACE_INCLUDE_DIRECTORIES
+            "${HANTEK_ROOT}/include"
+    )
+
+    target_link_libraries(
+        hantek INTERFACE
+        PkgConfig::LIBUSB
+        m
+    )
 endif()
-
-add_library(hantek STATIC IMPORTED)
-
-set_target_properties(
-    hantek PROPERTIES
-
-    IMPORTED_LOCATION
-        "${HANTEK_LIBRARY}"
-
-    INTERFACE_INCLUDE_DIRECTORIES
-        "${HANTEK_ROOT}/include"
-)
-
-target_link_libraries(
-    hantek INTERFACE
-    PkgConfig::LIBUSB
-    m
-)
 
 add_executable(hantek-gui
     src/main.c
@@ -67,6 +72,10 @@ add_executable(hantek-gui
     src/channel_controls.c
     src/timebase_controls.c
     src/waveform_view.c
+    src/waveform_math.c
+    src/math_controls.c
+    src/waveform_xy.c
+    src/xy_view.c
     src/waveform_data.c
     src/waveform_measurements.c
     src/waveform_cursors.c
@@ -89,7 +98,6 @@ add_executable(hantek-gui
     src/acquisition_worker.c
     src/acquisition_config.c
     src/source_simulator.c
-    src/source_hantek.c
     src/trigger_controls.c
     src/calibration_dialog.c
 )
@@ -101,9 +109,16 @@ target_link_libraries(
     PkgConfig::CAIRO
     PkgConfig::GLIB
 
-    hantek
-
     m
+)
+
+if(HANTEK_GUI_WITH_HANTEK)
+    target_sources(hantek-gui PRIVATE src/source_hantek.c)
+    target_link_libraries(hantek-gui PRIVATE hantek)
+endif()
+
+target_compile_definitions(hantek-gui PRIVATE
+    HANTEK_GUI_WITH_HANTEK=$<BOOL:${HANTEK_GUI_WITH_HANTEK}>
 )
 
 target_compile_options(hantek-gui PRIVATE
@@ -388,3 +403,23 @@ target_include_directories(test_spectrum_hold PRIVATE src)
 target_link_libraries(test_spectrum_hold PRIVATE m)
 target_compile_options(test_spectrum_hold PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME spectrum_hold COMMAND test_spectrum_hold)
+
+add_executable(test_waveform_math
+    tests/test_waveform_math.c
+    src/waveform_math.c
+    src/waveform_data.c
+)
+target_include_directories(test_waveform_math PRIVATE src)
+target_link_libraries(test_waveform_math PRIVATE m)
+target_compile_options(test_waveform_math PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME waveform_math COMMAND test_waveform_math)
+
+add_executable(test_waveform_xy
+    tests/test_waveform_xy.c
+    src/waveform_xy.c
+    src/waveform_data.c
+)
+target_include_directories(test_waveform_xy PRIVATE src)
+target_link_libraries(test_waveform_xy PRIVATE m)
+target_compile_options(test_waveform_xy PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME waveform_xy COMMAND test_waveform_xy)
