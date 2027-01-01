@@ -9,7 +9,7 @@ It can run entirely in software using the built-in simulator, or acquire real wa
 
 *Simulator mode: two channels, time and voltage cursors, and automatic waveform measurements.*
 
-**Development status:** preparing v0.1.0.
+**Development status:** v0.1.0 (initial development release).
 
 ## Features
 
