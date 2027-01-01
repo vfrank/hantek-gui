@@ -19,10 +19,22 @@ pkg_check_modules(CAIRO REQUIRED
     IMPORTED_TARGET cairo
 )
 
-option(HANTEK_GUI_WITH_HANTEK
-    "Build support for Hantek USB oscilloscopes" ON)
+option(SCOPE_BACKEND_SIMULATOR "Enable simulator backend" ON)
 
-if(HANTEK_GUI_WITH_HANTEK)
+# Honor the previous option as the initial default when upgrading a build.
+# Once set, SCOPE_BACKEND_HANTEK takes precedence.
+set(_hantek_default ON)
+if(DEFINED HANTEK_GUI_WITH_HANTEK)
+    set(_hantek_default "${HANTEK_GUI_WITH_HANTEK}")
+endif()
+option(SCOPE_BACKEND_HANTEK "Enable Hantek USB backend" ${_hantek_default})
+unset(_hantek_default)
+
+if(NOT SCOPE_BACKEND_SIMULATOR AND NOT SCOPE_BACKEND_HANTEK)
+    message(FATAL_ERROR "Enable at least one acquisition backend")
+endif()
+
+if(SCOPE_BACKEND_HANTEK)
     pkg_check_modules(
         LIBUSB REQUIRED
         IMPORTED_TARGET libusb-1.0
@@ -66,6 +78,33 @@ if(HANTEK_GUI_WITH_HANTEK)
     )
 endif()
 
+# Shared registry and acquisition sources. Unit tests can link this
+# target without opening a device or initializing GTK.
+add_library(scope_backends STATIC
+    src/backend_registry.c
+    src/acquisition_config.c
+    src/waveform_data.c
+)
+target_include_directories(scope_backends PUBLIC src)
+target_compile_definitions(scope_backends PUBLIC
+    SCOPE_BACKEND_SIMULATOR=$<BOOL:${SCOPE_BACKEND_SIMULATOR}>
+    SCOPE_BACKEND_HANTEK=$<BOOL:${SCOPE_BACKEND_HANTEK}>
+)
+target_compile_options(scope_backends PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(scope_backends PUBLIC PkgConfig::GLIB m)
+
+if(SCOPE_BACKEND_SIMULATOR)
+    target_sources(scope_backends PRIVATE
+        src/source_simulator.c
+        src/waveform_simulator.c
+    )
+endif()
+
+if(SCOPE_BACKEND_HANTEK)
+    target_sources(scope_backends PRIVATE src/source_hantek.c)
+    target_link_libraries(scope_backends PRIVATE hantek)
+endif()
+
 add_executable(hantek-gui
     src/main.c
     src/controller.c
@@ -76,7 +115,6 @@ add_executable(hantek-gui
     src/math_controls.c
     src/waveform_xy.c
     src/xy_view.c
-    src/waveform_data.c
     src/waveform_measurements.c
     src/waveform_cursors.c
     src/waveform_zoom.c
@@ -93,11 +131,8 @@ add_executable(hantek-gui
     src/app_settings.c
     src/measurement_panel.c
     src/measurement_format.c
-    src/waveform_simulator.c
     src/waveform_mailbox.c
     src/acquisition_worker.c
-    src/acquisition_config.c
-    src/source_simulator.c
     src/trigger_controls.c
     src/calibration_dialog.c
 )
@@ -108,17 +143,9 @@ target_link_libraries(
     PkgConfig::GTK4
     PkgConfig::CAIRO
     PkgConfig::GLIB
+    scope_backends
 
     m
-)
-
-if(HANTEK_GUI_WITH_HANTEK)
-    target_sources(hantek-gui PRIVATE src/source_hantek.c)
-    target_link_libraries(hantek-gui PRIVATE hantek)
-endif()
-
-target_compile_definitions(hantek-gui PRIVATE
-    HANTEK_GUI_WITH_HANTEK=$<BOOL:${HANTEK_GUI_WITH_HANTEK}>
 )
 
 target_compile_options(hantek-gui PRIVATE
@@ -128,6 +155,16 @@ target_compile_options(hantek-gui PRIVATE
 )
 
 enable_testing()
+
+add_executable(test_backend_registry tests/test_backend_registry.c)
+target_link_libraries(test_backend_registry PRIVATE scope_backends)
+target_compile_options(test_backend_registry PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME backend_registry COMMAND test_backend_registry)
+add_test(NAME backend_list COMMAND hantek-gui --list-backends)
+
+# The worker's independent simulator unit tests remain available even
+# when the application's simulator backend is disabled.
+
 
 add_executable(test_waveform_mailbox
     tests/test_waveform_mailbox.c

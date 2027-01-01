@@ -5,7 +5,9 @@
 #include "spectrum_view.h"
 #include "xy_view.h"
 #include "waveform_data.h"
-#include "waveform_simulator.h"
+#include "backend_registry.h"
+
+#include <string.h>
 #include "controller.h"
 #include "channel_controls.h"
 #include "timebase_controls.h"
@@ -16,7 +18,8 @@
 #include "app_settings.h"
 
 typedef struct {
-    bool use_hantek;
+    bool use_hantek; /* legacy settings profile selector */
+    backend_instance_t *backend;
     bool save_allowed;
     char *path;
     app_settings_t settings;
@@ -35,6 +38,8 @@ typedef struct {
 static void window_settings_free(gpointer data)
 {
     window_settings_t *session = data;
+    controller_destroy(session->controller);
+    backend_instance_destroy(session->backend);
     g_free(session->path);
     g_free(session);
 }
@@ -84,11 +89,6 @@ static gboolean on_window_close_request(
     }
 
     return FALSE; /* Continue normal window closing. */
-}
-
-static void destroy_controller(gpointer data)
-{
-    controller_destroy(data);
 }
 
 static void install_css(void)
@@ -305,20 +305,36 @@ static gint on_handle_local_options(
 {
     (void)app;
 
-    bool *use_hantek = user_data;
+    const backend_descriptor_t **selected = user_data;
 
-    *use_hantek =
-        g_variant_dict_contains(
-            options, "hantek");
-
-#if !HANTEK_GUI_WITH_HANTEK
-    if (*use_hantek) {
-        g_printerr("Hantek support is not available in this build. "
-                   "Rebuild with -DHANTEK_GUI_WITH_HANTEK=ON "
-                   "or omit --hantek to use the simulator.\n");
-        return 1;
+    if (g_variant_dict_contains(options, "list-backends")) {
+        for (size_t i = 0; i < backend_count(); ++i) {
+            const backend_descriptor_t *backend = backend_at(i);
+            g_print("%s - %s%s\n", backend_id(backend),
+                    backend_label(backend), i == 0 ? " (default)" : "");
+        }
+        return 0;
     }
-#endif
+
+    gchar *requested = NULL;
+    g_variant_dict_lookup(options, "backend", "s", &requested);
+
+    bool legacy_hantek = g_variant_dict_contains(options, "hantek");
+    backend_selection_result_t result =
+        backend_select(requested, legacy_hantek, selected);
+
+    if (result == BACKEND_SELECTION_CONFLICT) {
+        g_printerr("--hantek conflicts with --backend=%s\n", requested);
+    } else if (result != BACKEND_SELECTION_OK) {
+        g_printerr("Backend '%s' is not available in this build. "
+                   "Use --list-backends.\n",
+                   legacy_hantek ? "hantek" :
+                   requested ? requested : "(default)");
+    }
+
+    g_free(requested);
+    if (result != BACKEND_SELECTION_OK)
+        return 1;
 
     return -1;
 }
@@ -327,8 +343,15 @@ static void on_activate(
     GtkApplication *app,
     gpointer user_data)
 {
-   bool use_hantek =
-      *(const bool *)user_data;
+    const backend_descriptor_t *backend =
+        *(const backend_descriptor_t * const *)user_data;
+
+    if (!backend)
+        return;
+
+    /* Preserve the existing two settings profiles until the settings
+     * layer is generalized to named backend profiles. */
+    bool use_hantek = strcmp(backend_id(backend), "hantek") == 0;
 
     GtkWindow *existing =
         gtk_application_get_active_window(app);
@@ -343,14 +366,20 @@ static void on_activate(
     GtkWidget *window =
         gtk_application_window_new(app);
 
-    gtk_window_set_title(
-          GTK_WINDOW(window),
-          use_hantek
-          ? "Hantek Oscilloscope - USB"
-          : "Hantek Oscilloscope - Simulator");
+    gchar *title = g_strdup_printf("Oscilloscope - %s",
+                                   backend_label(backend));
+    gtk_window_set_title(GTK_WINDOW(window), title);
+    g_free(title);
 
     window_settings_t *session = g_new0(window_settings_t, 1);
     session->use_hantek = use_hantek;
+    session->backend = backend_instance_create(backend);
+    if (!session->backend) {
+        g_warning("Cannot create backend '%s'", backend_id(backend));
+        window_settings_free(session);
+        gtk_window_destroy(GTK_WINDOW(window));
+        return;
+    }
     session->path = app_settings_default_path();
     app_settings_init(&session->settings, use_hantek);
 
@@ -424,9 +453,10 @@ static void on_activate(
     /* Controller. */
 
     controller_t *controller =
-       controller_create_with_settings(
+       controller_create(
              waveform,
-             use_hantek, &session->settings);
+             backend_instance_source(session->backend),
+             &session->settings);
 
     if (!controller) {
 
@@ -437,12 +467,6 @@ static void on_activate(
 
         return;
     }
-
-    g_object_set_data_full(
-        G_OBJECT(window),
-        "controller",
-        controller,
-        destroy_controller);
 
     session->controller = controller;
 
@@ -678,7 +702,7 @@ static void on_activate(
 
 int main(int argc, char **argv)
 {
-    bool use_hantek = false;
+    const backend_descriptor_t *selected = backend_at(0);
 
     GtkApplication *app =
         gtk_application_new(
@@ -687,28 +711,42 @@ int main(int argc, char **argv)
 
     g_application_add_main_option(
         G_APPLICATION(app),
+        "backend",
+        '\0',
+        G_OPTION_FLAG_NONE,
+        G_OPTION_ARG_STRING,
+        "Select acquisition backend",
+        "ID");
+
+    g_application_add_main_option(
+        G_APPLICATION(app),
+        "list-backends",
+        '\0',
+        G_OPTION_FLAG_NONE,
+        G_OPTION_ARG_NONE,
+        "List compiled-in acquisition backends and exit",
+        NULL);
+
+    g_application_add_main_option(
+        G_APPLICATION(app),
         "hantek",
         '\0',
         G_OPTION_FLAG_NONE,
         G_OPTION_ARG_NONE,
-#if HANTEK_GUI_WITH_HANTEK
-        "Use real Hantek oscilloscope",
-#else
-        "Use real Hantek oscilloscope (not available in this build)",
-#endif
+        "Alias for --backend=hantek",
         NULL);
 
     g_signal_connect(
         app,
         "handle-local-options",
         G_CALLBACK(on_handle_local_options),
-        &use_hantek);
+        &selected);
 
     g_signal_connect(
         app,
         "activate",
         G_CALLBACK(on_activate),
-        &use_hantek);
+        &selected);
 
     int status = g_application_run(
         G_APPLICATION(app),

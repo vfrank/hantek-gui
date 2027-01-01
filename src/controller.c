@@ -7,10 +7,6 @@
 #include "waveform_mailbox.h"
 #include "acquisition_worker.h"
 #include "acquisition_config.h"
-#include "source_simulator.h"
-#if HANTEK_GUI_WITH_HANTEK
-#include "source_hantek.h"
-#endif
 
 #include <math.h>
 #include <stdint.h>
@@ -45,12 +41,6 @@ struct controller {
     acquisition_config_t acquisition_config;
 
     uint64_t last_sequence;
-
-    source_simulator_t simulator;
-
-#if HANTEK_GUI_WITH_HANTEK
-    source_hantek_t hantek;
-#endif
 
     guint refresh_timer_id;
 };
@@ -485,29 +475,13 @@ static void apply_initial_settings(
         ? ACQUISITION_TRIGGER_NORMAL : ACQUISITION_TRIGGER_AUTO;
 }
 
-controller_t *controller_create(GtkWidget *waveform, bool use_hantek)
+controller_t *controller_create(
+    GtkWidget *waveform,
+    const acquisition_source_t *source,
+    const app_settings_t *settings)
 {
-    return controller_create_with_settings(waveform, use_hantek, NULL);
-}
-
-controller_t *controller_create_with_settings(
-    GtkWidget *waveform, bool use_hantek, const app_settings_t *settings)
-{
-    if (!waveform)
-        return NULL;
-
-#if !HANTEK_GUI_WITH_HANTEK
-    if (use_hantek)
-        return NULL;
-#endif
-
-    app_settings_t defaults;
-    if (!settings) {
-        app_settings_init(&defaults, use_hantek);
-        settings = &defaults;
-    }
-
-    if (!app_settings_validate(settings))
+    if (!waveform || !acquisition_source_validate(source) ||
+        !app_settings_validate(settings))
         return NULL;
 
     controller_t *controller =
@@ -528,31 +502,10 @@ controller_t *controller_create_with_settings(
     waveform_mailbox_init(
         &controller->mailbox);
 
-    acquisition_source_t source;
-
-#if HANTEK_GUI_WITH_HANTEK
-    if (use_hantek) {
-
-        source_hantek_init(
-            &controller->hantek);
-
-        source = source_hantek_get_source(
-            &controller->hantek);
-
-    } else
-#endif
-    {
-        source_simulator_init(
-            &controller->simulator);
-
-        source = source_simulator_get_source(
-            &controller->simulator);
-    }
-
     controller->worker =
         acquisition_worker_create(
             &controller->mailbox,
-            &source);
+            source);
 
     if (!controller->worker)
         goto failed;

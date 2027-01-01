@@ -11,15 +11,15 @@
 
 typedef struct controller controller_t;
 
+/* The caller owns the initialized source context and settings.
+ * The worker copies the source interface, but the context must outlive
+ * controller_destroy(), which stops and joins the worker.
+ * Settings must be validated and non-NULL.
+ */
 controller_t *controller_create(
     GtkWidget *waveform,
-    bool use_hantek);
-
-/* Apply validated startup preferences before starting acquisition.
- * A NULL settings pointer selects the standard defaults.
- */
-controller_t *controller_create_with_settings(
-    GtkWidget *waveform, bool use_hantek, const app_settings_t *settings);
+    const acquisition_source_t *source,
+    const app_settings_t *settings);
 
 /* Export controller/view fields into an existing preferences snapshot.
  * Window, panel and measurement selection fields are left unchanged.
