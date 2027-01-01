@@ -445,11 +445,44 @@ static void update_acquisition_config(
     }
 }
 
-controller_t *controller_create(
-    GtkWidget *waveform,
-    bool use_hantek)
+static void apply_initial_settings(
+    controller_t *controller, const app_settings_t *settings)
+{
+    controller->display = settings->display;
+    controller->time_cursors_enabled = settings->cursors.time_enabled;
+    controller->voltage_cursor_channel = settings->cursors.voltage_enabled
+        ? (int)settings->cursors.voltage_channel : -1;
+
+    for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch)
+        controller->acquisition_config.channels[ch].bandwidth_limit =
+            settings->bandwidth_limit[ch];
+
+    controller->acquisition_config.trigger.source = settings->trigger_source;
+    controller->acquisition_config.trigger.level_volts = settings->trigger_level_volts;
+    controller->acquisition_config.trigger.slope = settings->trigger_falling
+        ? ACQUISITION_TRIGGER_FALLING : ACQUISITION_TRIGGER_RISING;
+    controller->acquisition_config.trigger.sweep = settings->trigger_normal
+        ? ACQUISITION_TRIGGER_NORMAL : ACQUISITION_TRIGGER_AUTO;
+}
+
+controller_t *controller_create(GtkWidget *waveform, bool use_hantek)
+{
+    return controller_create_with_settings(waveform, use_hantek, NULL);
+}
+
+controller_t *controller_create_with_settings(
+    GtkWidget *waveform, bool use_hantek, const app_settings_t *settings)
 {
     if (!waveform)
+        return NULL;
+
+    app_settings_t defaults;
+    if (!settings) {
+        app_settings_init(&defaults, use_hantek);
+        settings = &defaults;
+    }
+
+    if (!app_settings_validate(settings))
         return NULL;
 
     controller_t *controller =
@@ -461,30 +494,11 @@ controller_t *controller_create(
     controller->waveform =
         g_object_ref(waveform);
 
-    waveform_display_init(
-        &controller->display);
-
-    controller->voltage_cursor_channel = -1;
     for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch)
         g_weak_ref_init(&controller->voltage_cursor_buttons[ch], NULL);
 
-    acquisition_config_init(
-        &controller->acquisition_config);
-
-    controller->display.channels[0].visible =
-        true;
-
-    controller->display.channels[0].volts_per_div =
-        use_hantek ? 0.1 : 0.5;
-
-    controller->display.channels[1].visible =
-        !use_hantek;
-
-    controller->display.channels[1].volts_per_div =
-        0.5;
-
-    controller->display.channels[1].zero_position_div =
-        -2.0;
+    acquisition_config_init(&controller->acquisition_config);
+    apply_initial_settings(controller, settings);
 
     waveform_mailbox_init(
         &controller->mailbox);
@@ -539,6 +553,7 @@ controller_t *controller_create(
 
     update_display(controller);
     update_trigger_display(controller);
+    waveform_view_set_cursors(waveform, &settings->cursors);
     update_cursor_view(controller);
 
     controller->refresh_timer_id =
@@ -575,6 +590,36 @@ bool controller_get_display(
         return false;
 
     *display = controller->display;
+
+    return true;
+}
+
+bool controller_get_settings(
+    const controller_t *controller, app_settings_t *settings)
+{
+    if (!controller || !settings)
+        return false;
+
+    waveform_cursors_t cursors;
+    if (!waveform_view_get_cursors(controller->waveform, &cursors))
+        return false;
+
+    settings->display = controller->display;
+    for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch)
+        settings->bandwidth_limit[ch] =
+            controller->acquisition_config.channels[ch].bandwidth_limit;
+
+    const acquisition_trigger_config_t *trigger = &controller->acquisition_config.trigger;
+    settings->trigger_source = trigger->source;
+    settings->trigger_level_volts = trigger->level_volts;
+    settings->trigger_falling = trigger->slope == ACQUISITION_TRIGGER_FALLING;
+    settings->trigger_normal = trigger->sweep == ACQUISITION_TRIGGER_NORMAL;
+
+    settings->cursors = cursors;
+    settings->cursors.time_enabled = controller->time_cursors_enabled;
+    settings->cursors.voltage_enabled = controller->voltage_cursor_channel >= 0;
+    if (settings->cursors.voltage_enabled)
+        settings->cursors.voltage_channel = (unsigned)controller->voltage_cursor_channel;
 
     return true;
 }

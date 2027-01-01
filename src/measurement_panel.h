@@ -4,6 +4,7 @@
 #include <gtk/gtk.h>
 
 #include "waveform_data.h"
+#include "app_settings.h"
 
 /* A collapsed GtkRevealer containing the measurement controls. */
 GtkWidget *measurement_panel_new(void);
@@ -16,5 +17,12 @@ void measurement_panel_update(
     const waveform_data_t *data,
     const waveform_display_t *display,
     uint64_t sequence);
+
+/* Read or restore all selection slots, using stable measurement IDs. */
+bool measurement_panel_set_selections(
+    GtkWidget *panel, const app_measurement_t selections[APP_SETTINGS_MEASUREMENT_SLOTS]);
+
+bool measurement_panel_get_selections(
+    GtkWidget *panel, app_measurement_t selections[APP_SETTINGS_MEASUREMENT_SLOTS]);
 
 #endif

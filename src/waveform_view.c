@@ -1906,3 +1906,39 @@ void waveform_view_set_zoom_allowed(GtkWidget *widget, bool allowed)
         gtk_widget_queue_draw(widget);
     }
 }
+
+
+bool waveform_view_set_cursors(GtkWidget *widget, const waveform_cursors_t *cursors)
+{
+    waveform_view_state_t *state = get_state(widget);
+    if (!state || !cursors)
+        return false;
+
+    waveform_cursors_t candidate = *cursors;
+    if (!waveform_cursors_set_channel(&candidate, cursors->voltage_channel))
+        return false;
+
+    for (unsigned i = 0; i < WAVEFORM_CURSOR_COUNT; ++i)
+        if (!waveform_cursors_set_time(&candidate, i, cursors->time_div[i]) ||
+            !waveform_cursors_set_voltage(&candidate, i, cursors->voltage_div[i]))
+            return false;
+
+    state->cursors = candidate;
+    if (state->drag_type == DRAG_TIME_CURSOR ||
+        state->drag_type == DRAG_VOLTAGE_CURSOR) {
+        state->drag_type = DRAG_NONE;
+        gtk_widget_set_cursor_from_name(widget, NULL);
+    }
+    gtk_widget_queue_draw(widget);
+    return true;
+}
+
+bool waveform_view_get_cursors(GtkWidget *widget, waveform_cursors_t *cursors)
+{
+    waveform_view_state_t *state = get_state(widget);
+    if (!state || !cursors)
+        return false;
+
+    *cursors = state->cursors;
+    return true;
+}

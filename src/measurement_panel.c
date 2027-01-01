@@ -5,25 +5,8 @@
 
 #include <math.h>
 
-#define MEASUREMENT_SLOTS 4u
+#define MEASUREMENT_SLOTS APP_SETTINGS_MEASUREMENT_SLOTS
 #define TIMING_NOISE_FLOOR_DIV 0.1
-
-typedef enum {
-    MEASURE_MINIMUM,
-    MEASURE_MAXIMUM,
-    MEASURE_VPP,
-    MEASURE_MEAN,
-    MEASURE_RMS,
-    MEASURE_AC_RMS,
-    MEASURE_FREQUENCY,
-    MEASURE_PERIOD,
-    MEASURE_POSITIVE_WIDTH,
-    MEASURE_NEGATIVE_WIDTH,
-    MEASURE_DUTY,
-    MEASURE_RISE,
-    MEASURE_FALL,
-    MEASURE_COUNT
-} measurement_kind_t;
 
 static const char * const measurement_names[] = {
     "Min", "Max", "Vpp", "Mean", "RMS", "AC RMS",
@@ -31,7 +14,7 @@ static const char * const measurement_names[] = {
     "Duty", "Rise", "Fall", NULL
 };
 
-_Static_assert(G_N_ELEMENTS(measurement_names) == MEASURE_COUNT + 1,
+_Static_assert(G_N_ELEMENTS(measurement_names) == APP_MEAS_COUNT + 1,
                "Incorrect measurement names");
 
 typedef struct {
@@ -62,18 +45,18 @@ static bool measurement_value(
 {
     *unit = UNIT_VOLTS;
 
-    if (kind < MEASURE_FREQUENCY) {
+    if (kind < APP_MEAS_FREQUENCY) {
 
         if (!voltage_valid)
             return false;
 
         switch (kind) {
-        case MEASURE_MINIMUM: *value = v->minimum; break;
-        case MEASURE_MAXIMUM: *value = v->maximum; break;
-        case MEASURE_VPP: *value = v->peak_to_peak; break;
-        case MEASURE_MEAN: *value = v->mean; break;
-        case MEASURE_RMS: *value = v->rms; break;
-        case MEASURE_AC_RMS: *value = v->ac_rms; break;
+        case APP_MEAS_MINIMUM: *value = v->minimum; break;
+        case APP_MEAS_MAXIMUM: *value = v->maximum; break;
+        case APP_MEAS_VPP: *value = v->peak_to_peak; break;
+        case APP_MEAS_MEAN: *value = v->mean; break;
+        case APP_MEAS_RMS: *value = v->rms; break;
+        case APP_MEAS_AC_RMS: *value = v->ac_rms; break;
         default: return false;
         }
 
@@ -86,27 +69,27 @@ static bool measurement_value(
     *unit = UNIT_SECONDS;
 
     switch (kind) {
-    case MEASURE_FREQUENCY:
+    case APP_MEAS_FREQUENCY:
         *unit = UNIT_HERTZ;
         *value = t->frequency_hz;
         return t->cycle_count != 0;
-    case MEASURE_PERIOD:
+    case APP_MEAS_PERIOD:
         *value = t->period_s;
         return t->cycle_count != 0;
-    case MEASURE_POSITIVE_WIDTH:
+    case APP_MEAS_POSITIVE_WIDTH:
         *value = t->positive_width_s;
         return t->positive_pulse_count != 0;
-    case MEASURE_NEGATIVE_WIDTH:
+    case APP_MEAS_NEGATIVE_WIDTH:
         *value = t->negative_width_s;
         return t->negative_pulse_count != 0;
-    case MEASURE_DUTY:
+    case APP_MEAS_DUTY:
         *unit = UNIT_PERCENT;
         *value = t->duty_cycle_percent;
         return t->cycle_count != 0;
-    case MEASURE_RISE:
+    case APP_MEAS_RISE:
         *value = t->rise_time_s;
         return t->rise_count != 0;
-    case MEASURE_FALL:
+    case APP_MEAS_FALL:
         *value = t->fall_time_s;
         return t->fall_count != 0;
     default:
@@ -187,7 +170,7 @@ static void apply_channel_color(GtkWidget *widget, unsigned channel)
 GtkWidget *measurement_panel_new(void)
 {
     static const guint defaults[MEASUREMENT_SLOTS] = {
-        MEASURE_MEAN, MEASURE_VPP, MEASURE_RMS, MEASURE_FREQUENCY
+        APP_MEAS_MEAN, APP_MEAS_VPP, APP_MEAS_RMS, APP_MEAS_FREQUENCY
     };
 
     GtkWidget *revealer = gtk_revealer_new();
@@ -298,9 +281,9 @@ void measurement_panel_update(
 
         panel->selected[slot] = selected;
 
-        if (selected < MEASURE_FREQUENCY)
+        if (selected < APP_MEAS_FREQUENCY)
             need_voltage = true;
-        else if (selected < MEASURE_COUNT)
+        else if (selected < APP_MEAS_COUNT)
             need_timing = true;
     }
 
@@ -369,4 +352,52 @@ void measurement_panel_update(
             gtk_label_set_text(panel->values[ch][slot], text);
         }
     }
+}
+
+
+bool measurement_panel_set_selections(
+    GtkWidget *widget, const app_measurement_t selections[APP_SETTINGS_MEASUREMENT_SLOTS])
+{
+    if (!widget || !selections)
+        return false;
+
+    measurement_panel_t *panel = g_object_get_data(G_OBJECT(widget),
+        "measurement-panel");
+    if (!panel)
+        return false;
+
+    for (unsigned i = 0; i < MEASUREMENT_SLOTS; ++i)
+        if ((unsigned)selections[i] >= APP_MEAS_COUNT)
+            return false;
+
+    for (unsigned i = 0; i < MEASUREMENT_SLOTS; ++i)
+        gtk_drop_down_set_selected(panel->selectors[i], (guint)selections[i]);
+
+    panel->initialized = false;
+    return true;
+}
+
+bool measurement_panel_get_selections(
+    GtkWidget *widget, app_measurement_t selections[APP_SETTINGS_MEASUREMENT_SLOTS])
+{
+    if (!widget || !selections)
+        return false;
+
+    measurement_panel_t *panel = g_object_get_data(G_OBJECT(widget),
+        "measurement-panel");
+    if (!panel)
+        return false;
+
+    app_measurement_t candidate[MEASUREMENT_SLOTS];
+    for (unsigned i = 0; i < MEASUREMENT_SLOTS; ++i) {
+        guint value = gtk_drop_down_get_selected(panel->selectors[i]);
+        if (value >= APP_MEAS_COUNT)
+            return false;
+        candidate[i] = (app_measurement_t)value;
+    }
+
+    for (unsigned i = 0; i < MEASUREMENT_SLOTS; ++i)
+        selections[i] = candidate[i];
+
+    return true;
 }

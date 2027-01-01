@@ -71,6 +71,7 @@ add_executable(hantek-gui
     src/waveform_measurements.c
     src/waveform_cursors.c
     src/waveform_zoom.c
+    src/app_settings.c
     src/measurement_panel.c
     src/measurement_format.c
     src/waveform_simulator.c
@@ -274,3 +275,16 @@ target_include_directories(test_waveform_zoom PRIVATE src)
 target_link_libraries(test_waveform_zoom PRIVATE m)
 target_compile_options(test_waveform_zoom PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME waveform_zoom COMMAND test_waveform_zoom)
+
+
+add_executable(test_app_settings
+    tests/test_app_settings.c
+    src/app_settings.c
+    src/waveform_cursors.c
+    src/waveform_data.c
+)
+
+target_include_directories(test_app_settings PRIVATE src)
+target_link_libraries(test_app_settings PRIVATE PkgConfig::GLIB m)
+target_compile_options(test_app_settings PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME app_settings COMMAND test_app_settings)

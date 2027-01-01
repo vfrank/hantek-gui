@@ -9,6 +9,73 @@
 #include "trigger_controls.h"
 #include "calibration_dialog.h"
 #include "measurement_panel.h"
+#include "channel_controls_settings.h"
+#include "app_settings.h"
+
+typedef struct {
+    bool use_hantek;
+    bool save_allowed;
+    char *path;
+    app_settings_t settings;
+    controller_t *controller;
+    GtkWidget *measurements;
+    GtkWidget *controls;
+    GtkWidget *channels[WAVEFORM_MAX_CHANNELS];
+} window_settings_t;
+
+static void window_settings_free(gpointer data)
+{
+    window_settings_t *session = data;
+    g_free(session->path);
+    g_free(session);
+}
+
+static gboolean on_window_close_request(
+    GtkWindow *window, gpointer user_data)
+{
+    window_settings_t *session = user_data;
+
+    if (!session->save_allowed)
+        return FALSE;
+
+    app_settings_t snapshot = session->settings;
+
+    if (!controller_get_settings(session->controller, &snapshot) ||
+        !measurement_panel_get_selections(session->measurements,
+                                          snapshot.measurements)) {
+        g_warning("Cannot collect application settings");
+        return FALSE;
+    }
+
+    snapshot.controls_visible =
+        gtk_revealer_get_reveal_child(GTK_REVEALER(session->controls));
+    snapshot.measurements_visible =
+        gtk_revealer_get_reveal_child(GTK_REVEALER(session->measurements));
+
+    for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ch++)
+        snapshot.channel_expanded[ch] =
+            snapshot.display.channels[ch].visible &&
+            channel_controls_get_expanded(session->channels[ch]);
+
+    int width, height;
+    gtk_window_get_default_size(window, &width, &height);
+    if (width >= 320 && width <= 16384 &&
+        height >= 240 && height <= 16384) {
+        snapshot.window_width = width;
+        snapshot.window_height = height;
+    }
+    snapshot.window_maximized = gtk_window_is_maximized(window);
+
+    GError *error = NULL;
+    if (!app_settings_save(session->path, session->use_hantek,
+                           &snapshot, &error)) {
+        g_warning("Cannot save settings: %s",
+                  error ? error->message : "unknown error");
+        g_clear_error(&error);
+    }
+
+    return FALSE; /* Continue normal window closing. */
+}
 
 static void destroy_controller(gpointer data)
 {
@@ -239,9 +306,26 @@ static void on_activate(
           ? "Hantek Oscilloscope - USB"
           : "Hantek Oscilloscope - Simulator");
 
+    window_settings_t *session = g_new0(window_settings_t, 1);
+    session->use_hantek = use_hantek;
+    session->path = app_settings_default_path();
+    app_settings_init(&session->settings, use_hantek);
+
+    GError *error = NULL;
+    session->save_allowed = app_settings_load(
+        session->path, use_hantek, &session->settings, &error);
+    if (!session->save_allowed) {
+        g_warning("Cannot load settings: %s; using defaults (saving disabled)",
+                  error ? error->message : "unknown error");
+        g_clear_error(&error);
+    }
+
+    g_object_set_data_full(G_OBJECT(window), "window-settings",
+                           session, window_settings_free);
+
     gtk_window_set_default_size(
         GTK_WINDOW(window),
-        1024, 600);
+        session->settings.window_width, session->settings.window_height);
 
     install_css();
 
@@ -288,9 +372,9 @@ static void on_activate(
     /* Controller. */
 
     controller_t *controller =
-       controller_create(
+       controller_create_with_settings(
              waveform,
-             use_hantek);
+             use_hantek, &session->settings);
 
     if (!controller) {
 
@@ -308,15 +392,21 @@ static void on_activate(
         controller,
         destroy_controller);
 
+    session->controller = controller;
+
     /* RUN, STOP and SINGLE buttons. */
 
     add_acquisition_controls(
         GTK_HEADER_BAR(headerbar),
         controller);
 
-    /* Collapsible measurement panel, hidden initially. */
+    /* Collapsible measurement panel. */
     GtkWidget *measurements = measurement_panel_new();
     gtk_box_append(GTK_BOX(display_box), measurements);
+    session->measurements = measurements;
+    measurement_panel_set_selections(measurements, session->settings.measurements);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(measurements),
+                                  session->settings.measurements_visible);
     controller_set_measurement_panel(controller, measurements);
 
     GtkWidget *measurements_toggle =
@@ -325,6 +415,8 @@ static void on_activate(
     gtk_widget_set_tooltip_text(measurements_toggle,
         "Show or hide waveform measurements");
 
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(measurements_toggle),
+                                 session->settings.measurements_visible);
     gtk_header_bar_pack_end(GTK_HEADER_BAR(headerbar), measurements_toggle);
 
     g_signal_connect_object(measurements_toggle, "toggled",
@@ -337,6 +429,8 @@ static void on_activate(
     gtk_widget_set_tooltip_text(cursors_toggle,
         "Show or hide time cursors T1 and T2");
 
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(cursors_toggle),
+                                 session->settings.cursors.time_enabled);
     gtk_header_bar_pack_end(GTK_HEADER_BAR(headerbar), cursors_toggle);
     g_signal_connect(cursors_toggle, "toggled",
         G_CALLBACK(on_cursors_toggled), controller);
@@ -354,9 +448,10 @@ static void on_activate(
         GTK_REVEALER(revealer),
         150);
 
+    session->controls = revealer;
     gtk_revealer_set_reveal_child(
         GTK_REVEALER(revealer),
-        TRUE);
+        session->settings.controls_visible);
 
     gtk_widget_set_hexpand(revealer, FALSE);
     gtk_widget_set_vexpand(revealer, TRUE);
@@ -439,6 +534,8 @@ static void on_activate(
                 controller, ch);
 
         if (panel) {
+            session->channels[ch] = panel;
+            channel_controls_set_expanded(panel, session->settings.channel_expanded[ch]);
 
             gtk_box_append(
                 GTK_BOX(controls),
@@ -460,15 +557,16 @@ static void on_activate(
 
     gtk_button_set_icon_name(
         GTK_BUTTON(toggle),
-        "pan-end-symbolic");
+        session->settings.controls_visible
+            ? "pan-end-symbolic" : "pan-start-symbolic");
 
     gtk_toggle_button_set_active(
         GTK_TOGGLE_BUTTON(toggle),
-        TRUE);
+        session->settings.controls_visible);
 
     gtk_widget_set_tooltip_text(
         toggle,
-        "Hide controls");
+        session->settings.controls_visible ? "Hide controls" : "Show controls");
 
     gtk_widget_add_css_class(
         toggle, "flat");
@@ -482,6 +580,12 @@ static void on_activate(
         "toggled",
         G_CALLBACK(on_controls_toggled),
         revealer);
+
+    g_signal_connect(window, "close-request",
+                     G_CALLBACK(on_window_close_request), session);
+
+    if (session->settings.window_maximized)
+        gtk_window_maximize(GTK_WINDOW(window));
 
     /* Show application window. */
 

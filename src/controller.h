@@ -5,6 +5,7 @@
 #include <stdbool.h>
 
 #include "waveform_data.h"
+#include "app_settings.h"
 #include "acquisition_config.h"
 #include "acquisition_worker.h"
 
@@ -13,6 +14,18 @@ typedef struct controller controller_t;
 controller_t *controller_create(
     GtkWidget *waveform,
     bool use_hantek);
+
+/* Apply validated startup preferences before starting acquisition.
+ * A NULL settings pointer selects the standard defaults.
+ */
+controller_t *controller_create_with_settings(
+    GtkWidget *waveform, bool use_hantek, const app_settings_t *settings);
+
+/* Export controller/view fields into an existing preferences snapshot.
+ * Window, panel and measurement selection fields are left unchanged.
+ */
+bool controller_get_settings(
+    const controller_t *controller, app_settings_t *settings);
 
 void controller_destroy(
     controller_t *controller);

@@ -1,4 +1,5 @@
 #include "channel_controls.h"
+#include "channel_controls_settings.h"
 
 #include <math.h>
 
@@ -473,4 +474,30 @@ GtkWidget *channel_controls_new(
           state);
 
     return frame;
+}
+
+
+void channel_controls_set_expanded(GtkWidget *panel, bool expanded)
+{
+    if (!panel)
+        return;
+
+    channel_controls_state_t *state = g_object_get_data(G_OBJECT(panel),
+        "channel-controls-state");
+    waveform_display_t display;
+    if (!state || !controller_get_display(state->controller, &display))
+        return;
+
+    gtk_expander_set_expanded(GTK_EXPANDER(state->expander),
+        expanded && display.channels[state->channel].visible);
+}
+
+bool channel_controls_get_expanded(GtkWidget *panel)
+{
+    if (!panel)
+        return false;
+
+    channel_controls_state_t *state = g_object_get_data(G_OBJECT(panel),
+        "channel-controls-state");
+    return state && gtk_expander_get_expanded(GTK_EXPANDER(state->expander));
 }

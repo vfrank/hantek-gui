@@ -58,6 +58,13 @@ bool waveform_view_set_cursor_channel(
 bool waveform_view_get_cursor_measurements(
     GtkWidget *widget, waveform_cursor_measurements_t *result);
 
+/* Complete cursor state for restoring/saving preferences. */
+bool waveform_view_set_cursors(
+    GtkWidget *widget, const waveform_cursors_t *cursors);
+
+bool waveform_view_get_cursors(
+    GtkWidget *widget, waveform_cursors_t *cursors);
+
 /* Software navigation is enabled only for stopped acquisition. */
 void waveform_view_set_zoom_allowed(GtkWidget *widget, bool allowed);
 
