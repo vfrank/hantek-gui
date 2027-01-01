@@ -2,6 +2,8 @@
 #define SPECTRUM_MODEL_H
 
 #include "waveform_spectrum.h"
+#include "spectrum_average.h"
+#include "spectrum_hold.h"
 
 typedef enum {
     SPECTRUM_WAITING,
@@ -27,7 +29,14 @@ typedef struct {
     double peak_connector_v;
 
     waveform_spectrum_workspace_t workspace;
-    waveform_spectrum_t spectrum;
+    waveform_spectrum_t spectrum; /* current or averaged display */
+    waveform_spectrum_t raw_spectrum; /* most recent FFT before averaging */
+    bool average_reseed;
+    bool max_hold_enabled;
+    spectrum_hold_t hold;
+    spectrum_average_t average;
+    double average_vdiv;
+    unsigned average_mask;
 } spectrum_model_t;
 
 /* Called with a stable mailbox snapshot on the GTK thread.
@@ -44,7 +53,19 @@ bool spectrum_model_update(
     waveform_window_t window,
     bool remove_dc);
 
-/* Full-scale voltage at the probe tip, rounded upwards for the grid.
+/* Changing length or resetting reseeds from the cached raw FFT, even
+ * while stopped. It does not recalculate the FFT or clear Max Hold.
+ * Probe-only changes never count as new captures. */
+bool spectrum_model_set_average(spectrum_model_t *model, unsigned length);
+void spectrum_model_reset_average(spectrum_model_t *model);
+
+/* Enabling or clearing Max Hold starts with the most recent raw FFT
+ * if one is available. Disabling discards its history. Neither action
+ * affects the rolling average. */
+void spectrum_model_set_max_hold(spectrum_model_t *model, bool enabled);
+void spectrum_model_reset_hold(spectrum_model_t *model);
+
+/* Full-scale normal-trace voltage at the probe tip, rounded upwards for the grid.
  * Positive even for a zero signal.
  */
 double spectrum_model_voltage_max(const spectrum_model_t *model);

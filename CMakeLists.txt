@@ -73,8 +73,13 @@ add_executable(hantek-gui
     src/waveform_zoom.c
     src/waveform_spectrum.c
     src/spectrum_model.c
+    src/spectrum_hold.c
+    src/spectrum_average.c
     src/spectrum_axes.c
     src/spectrum_markers.c
+    src/waveform_harmonics.c
+    src/harmonics_model.c
+    src/harmonics_panel.c
     src/spectrum_view.c
     src/app_settings.c
     src/measurement_panel.c
@@ -306,6 +311,8 @@ add_test(NAME waveform_spectrum COMMAND test_waveform_spectrum)
 add_executable(test_spectrum_model
     tests/test_spectrum_model.c
     src/spectrum_model.c
+    src/spectrum_hold.c
+    src/spectrum_average.c
     src/spectrum_axes.c
     src/waveform_spectrum.c
     src/waveform_data.c
@@ -334,3 +341,50 @@ target_include_directories(test_spectrum_markers PRIVATE src)
 target_link_libraries(test_spectrum_markers PRIVATE m)
 target_compile_options(test_spectrum_markers PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME spectrum_markers COMMAND test_spectrum_markers)
+
+add_executable(test_waveform_harmonics
+    tests/test_waveform_harmonics.c
+    src/waveform_harmonics.c
+    src/spectrum_markers.c
+    src/spectrum_axes.c
+    src/waveform_spectrum.c
+)
+target_include_directories(test_waveform_harmonics PRIVATE src)
+target_link_libraries(test_waveform_harmonics PRIVATE m)
+target_compile_options(test_waveform_harmonics PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME waveform_harmonics COMMAND test_waveform_harmonics)
+
+add_executable(test_harmonics_model
+    tests/test_harmonics_model.c
+    src/harmonics_model.c
+    src/waveform_harmonics.c
+    src/spectrum_model.c
+    src/spectrum_hold.c
+    src/spectrum_average.c
+    src/spectrum_markers.c
+    src/spectrum_axes.c
+    src/waveform_spectrum.c
+    src/waveform_data.c
+)
+target_include_directories(test_harmonics_model PRIVATE src)
+target_link_libraries(test_harmonics_model PRIVATE m)
+target_compile_options(test_harmonics_model PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME harmonics_model COMMAND test_harmonics_model)
+
+add_executable(test_spectrum_average
+    tests/test_spectrum_average.c
+    src/spectrum_average.c
+)
+target_include_directories(test_spectrum_average PRIVATE src)
+target_link_libraries(test_spectrum_average PRIVATE m)
+target_compile_options(test_spectrum_average PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME spectrum_average COMMAND test_spectrum_average)
+
+add_executable(test_spectrum_hold
+    tests/test_spectrum_hold.c
+    src/spectrum_hold.c
+)
+target_include_directories(test_spectrum_hold PRIVATE src)
+target_link_libraries(test_spectrum_hold PRIVATE m)
+target_compile_options(test_spectrum_hold PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME spectrum_hold COMMAND test_spectrum_hold)

@@ -2,6 +2,7 @@
 #include "spectrum_model.h"
 #include "spectrum_axes.h"
 #include "spectrum_markers.h"
+#include "harmonics_panel.h"
 #include "channel_palette.h"
 #include "measurement_format.h"
 
@@ -9,8 +10,13 @@
 
 typedef struct {
     GtkWidget *drawing;
+    GtkWidget *harmonics_panel;
     GtkDropDown *channel;
     GtkDropDown *window;
+    GtkDropDown *average;
+    GtkWidget *average_reset;
+    GtkWidget *hold_reset;
+    GtkLabel *average_progress;
     GtkCheckButton *remove_dc;
     spectrum_model_t model;
     spectrum_axis_t axis;
@@ -74,6 +80,58 @@ static void on_dbv_toggled(GtkCheckButton *button, gpointer user_data)
     spectrum_view_state_t *state = user_data;
     state->dbv = gtk_check_button_get_active(button);
     gtk_widget_queue_draw(state->drawing);
+}
+
+static void on_harmonics_toggled(GtkCheckButton *button, gpointer user_data)
+{
+    spectrum_view_state_t *state = user_data;
+    harmonics_panel_set_open(state->harmonics_panel,
+        gtk_check_button_get_active(button));
+}
+
+static const unsigned average_lengths[] = {0, 4, 16, 64};
+
+static void on_average_reset(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    spectrum_view_state_t *state = user_data;
+    spectrum_model_reset_average(&state->model);
+}
+
+static void on_hold_toggled(GtkCheckButton *button, gpointer user_data)
+{
+    spectrum_view_state_t *state = user_data;
+    const bool enabled = gtk_check_button_get_active(button);
+    spectrum_model_set_max_hold(&state->model, enabled);
+    gtk_widget_set_sensitive(state->hold_reset, enabled);
+    gtk_widget_queue_draw(state->drawing);
+}
+
+static void on_hold_reset(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    spectrum_view_state_t *state = user_data;
+    spectrum_model_reset_hold(&state->model);
+    gtk_widget_queue_draw(state->drawing);
+}
+
+static void on_spectrum_unmap(GtkWidget *widget, gpointer user_data)
+{
+    (void)widget;
+    spectrum_view_state_t *state = user_data;
+    spectrum_model_reset_average(&state->model);
+}
+
+static void update_average_progress(spectrum_view_state_t *state)
+{
+    const spectrum_average_t *avg = &state->model.average;
+    if (avg->length) {
+        char text[32];
+        g_snprintf(text, sizeof text, "%u/%u", avg->count, avg->length);
+        gtk_label_set_text(state->average_progress, text);
+    }
+    gtk_widget_set_visible(GTK_WIDGET(state->average_progress), avg->length != 0);
+    gtk_widget_set_sensitive(state->average_reset, avg->length != 0);
 }
 
 static int cursor_hit_test(const spectrum_view_state_t *state,
@@ -439,6 +497,26 @@ static const char *status_text(spectrum_status_t status)
     }
 }
 
+static void draw_spectrum_trace(cairo_t *cr,
+    const spectrum_view_state_t *state, const waveform_spectrum_t *spectrum,
+    uint32_t first, uint32_t last, double left, double bottom,
+    double w, double h, double ymin, double ymax)
+{
+    for (uint32_t k = first; k <= last; ++k) {
+        const double x = left + w *
+            ((double)k - state->axis.first_bin) / state->axis.span_bins;
+        const double value = spectrum_bin_value(spectrum, k,
+            state->model.probe_factor, state->dbv);
+        const double y = bottom - h * (fmax(ymin, value) - ymin) /
+            (ymax - ymin);
+        if (k == first)
+            cairo_move_to(cr, x, y);
+        else
+            cairo_line_to(cr, x, y);
+    }
+    cairo_stroke(cr);
+}
+
 static void on_draw(
     GtkDrawingArea *drawing, cairo_t *cr, int width, int height,
     gpointer user_data)
@@ -470,6 +548,20 @@ static void on_draw(
             model->probe_factor, state->dbv, &ymin, &ymax) ||
         !spectrum_axis_bins(&state->axis, &first, &last))
         return;
+
+    /* Both traces share the grid and units. Include held peaks in the
+     * automatic vertical scale so transient peaks remain visible. */
+    bool show_hold = model->max_hold_enabled && model->hold.valid;
+    if (show_hold) {
+        double hold_min, hold_max;
+        show_hold = spectrum_amplitude_bounds(&state->axis,
+            &model->hold.spectrum, model->probe_factor, state->dbv,
+            &hold_min, &hold_max);
+        if (show_hold && hold_max > ymax) {
+            ymin = hold_min;
+            ymax = hold_max;
+        }
+    }
 
     const double left = PLOT_LEFT, top = plot_top(state, width);
     const double right = width - PLOT_RIGHT, bottom = height - PLOT_BOTTOM;
@@ -565,24 +657,18 @@ static void on_draw(
     cairo_rectangle(cr, left, top, w, h);
     cairo_clip(cr);
     const double *color = channel_colors[model->channel];
+    if (show_hold) {
+        /* Draw history behind the brighter live/averaged trace. */
+        cairo_set_source_rgb(cr, 0.48 * color[0], 0.48 * color[1],
+            0.48 * color[2]);
+        cairo_set_line_width(cr, 1.0);
+        draw_spectrum_trace(cr, state, &model->hold.spectrum,
+            first, last, left, bottom, w, h, ymin, ymax);
+    }
     cairo_set_source_rgb(cr, color[0], color[1], color[2]);
     cairo_set_line_width(cr, 1.3);
-
-    for (uint32_t k = first; k <= last; ++k) {
-        const double x = left + w *
-            ((double)k - state->axis.first_bin) / state->axis.span_bins;
-        const double value = spectrum_bin_value(
-            spectrum, k, model->probe_factor, state->dbv);
-        const double y = bottom - h * (fmax(ymin, value) - ymin) /
-            (ymax - ymin);
-
-        if (k == first)
-            cairo_move_to(cr, x, y);
-        else
-            cairo_line_to(cr, x, y);
-    }
-
-    cairo_stroke(cr);
+    draw_spectrum_trace(cr, state, spectrum,
+        first, last, left, bottom, w, h, ymin, ymax);
 
     if (found_peak) {
         double fraction;
@@ -614,6 +700,12 @@ GtkWidget *spectrum_view_new(void)
         "Rectangular", "Hann", "Blackman", NULL
     };
 
+    static const char *const average_modes[] = {
+        "Avg off", "Avg 4", "Avg 16", "Avg 64", NULL
+    };
+    _Static_assert(G_N_ELEMENTS(average_modes) == G_N_ELEMENTS(average_lengths) + 1,
+        "Incorrect averaging mode labels");
+
     _Static_assert(G_N_ELEMENTS(channels) == WAVEFORM_MAX_CHANNELS + 1,
         "Incorrect spectrum channel labels");
     _Static_assert(G_N_ELEMENTS(windows) == WAVEFORM_WINDOW_COUNT + 1,
@@ -631,6 +723,12 @@ GtkWidget *spectrum_view_new(void)
     gtk_widget_set_margin_bottom(toolbar, 4);
     gtk_box_append(GTK_BOX(root), toolbar);
 
+    GtkWidget *navigation = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_margin_start(navigation, 6);
+    gtk_widget_set_margin_end(navigation, 6);
+    gtk_widget_set_margin_bottom(navigation, 4);
+    gtk_box_append(GTK_BOX(root), navigation);
+
     GtkWidget *channel = gtk_drop_down_new_from_strings(channels);
     GtkWidget *window = gtk_drop_down_new_from_strings(windows);
     GtkWidget *dc = gtk_check_button_new_with_label("Remove DC");
@@ -638,6 +736,31 @@ GtkWidget *spectrum_view_new(void)
     GtkWidget *full = gtk_button_new_with_label("Full");
     GtkWidget *cursors = gtk_check_button_new_with_label("Cursors");
     GtkWidget *peak = gtk_check_button_new_with_label("Peak");
+    GtkWidget *harmonics = gtk_check_button_new_with_label("Harmonics");
+    GtkWidget *max_hold = gtk_check_button_new_with_label("Max Hold");
+    state->hold_reset = gtk_button_new_with_label("Reset hold");
+    gtk_widget_set_sensitive(state->hold_reset, FALSE);
+    gtk_widget_set_tooltip_text(max_hold,
+        "Show maximum unaveraged FFT amplitudes since reset");
+    gtk_widget_set_tooltip_text(state->hold_reset,
+        "Restart Max Hold from the latest FFT; averaging is unchanged");
+
+    GtkWidget *average = gtk_drop_down_new_from_strings(average_modes);
+    state->average = GTK_DROP_DOWN(average);
+    state->average_reset = gtk_button_new_with_label("Reset avg");
+    state->average_progress = GTK_LABEL(gtk_label_new(""));
+    gtk_label_set_width_chars(state->average_progress, 5);
+    gtk_drop_down_set_selected(state->average, 0);
+    gtk_widget_set_tooltip_text(average,
+        "Rolling power average of the last N displayed FFT captures");
+    gtk_widget_set_tooltip_text(state->average_reset,
+        "Clear the average after changing the signal or input settings");
+    gtk_widget_set_tooltip_text(GTK_WIDGET(state->average_progress),
+        "Number of captures included in the rolling average");
+    update_average_progress(state);
+    g_signal_connect(state->average_reset, "clicked",
+        G_CALLBACK(on_average_reset), state);
+    g_signal_connect(root, "unmap", G_CALLBACK(on_spectrum_unmap), state);
 
     state->channel = GTK_DROP_DOWN(channel);
     state->window = GTK_DROP_DOWN(window);
@@ -656,11 +779,22 @@ GtkWidget *spectrum_view_new(void)
     gtk_widget_set_tooltip_text(dbv, "Log amplitude: dBV, referenced to 1 V RMS");
     gtk_widget_set_tooltip_text(full, "Reset frequency span to DC–Nyquist");
     gtk_box_append(GTK_BOX(toolbar), dbv);
-    gtk_box_append(GTK_BOX(toolbar), full);
+    gtk_box_append(GTK_BOX(toolbar), average);
+    gtk_box_append(GTK_BOX(toolbar), state->average_reset);
+    gtk_box_append(GTK_BOX(toolbar), GTK_WIDGET(state->average_progress));
+    gtk_box_append(GTK_BOX(navigation), full);
     gtk_widget_set_tooltip_text(cursors, "Show F1/F2; drag with the left mouse button");
     gtk_widget_set_tooltip_text(peak, "Find the strongest non-DC peak in the visible band");
-    gtk_box_append(GTK_BOX(toolbar), cursors);
-    gtk_box_append(GTK_BOX(toolbar), peak);
+    gtk_box_append(GTK_BOX(navigation), cursors);
+    gtk_box_append(GTK_BOX(navigation), peak);
+    gtk_widget_set_tooltip_text(harmonics, "Show harmonic amplitudes and THD");
+    gtk_box_append(GTK_BOX(navigation), harmonics);
+    gtk_box_append(GTK_BOX(navigation), max_hold);
+    gtk_box_append(GTK_BOX(navigation), state->hold_reset);
+
+    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_vexpand(content, TRUE);
+    gtk_box_append(GTK_BOX(root), content);
 
     state->drawing = gtk_drawing_area_new();
     gtk_widget_set_hexpand(state->drawing, TRUE);
@@ -669,7 +803,12 @@ GtkWidget *spectrum_view_new(void)
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(state->drawing), 200);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(state->drawing),
         on_draw, state, NULL);
-    gtk_box_append(GTK_BOX(root), state->drawing);
+    gtk_box_append(GTK_BOX(content), state->drawing);
+    state->harmonics_panel = harmonics_panel_new();
+    gtk_box_append(GTK_BOX(content), state->harmonics_panel);
+    g_signal_connect(harmonics, "toggled", G_CALLBACK(on_harmonics_toggled), state);
+    g_signal_connect(max_hold, "toggled", G_CALLBACK(on_hold_toggled), state);
+    g_signal_connect(state->hold_reset, "clicked", G_CALLBACK(on_hold_reset), state);
 
     g_signal_connect(dbv, "toggled", G_CALLBACK(on_dbv_toggled), state);
     g_signal_connect(full, "clicked", G_CALLBACK(on_full_clicked), state);
@@ -731,6 +870,10 @@ void spectrum_view_update(
     if (!state)
         return;
 
+    const unsigned mode = gtk_drop_down_get_selected(state->average);
+    spectrum_model_set_average(&state->model,
+        mode < G_N_ELEMENTS(average_lengths) ? average_lengths[mode] : 0);
+
     if (spectrum_model_update(&state->model, data, display, sequence,
             gtk_drop_down_get_selected(state->channel),
             (waveform_window_t)gtk_drop_down_get_selected(state->window),
@@ -747,6 +890,9 @@ void spectrum_view_update(
         if (ready && state->cursors_enabled && !state->cursors.initialized)
             spectrum_cursors_ensure_visible(&state->cursors, &state->axis);
 
+        update_average_progress(state);
         gtk_widget_queue_draw(state->drawing);
     }
+
+    harmonics_panel_update(state->harmonics_panel, data, &state->model);
 }
