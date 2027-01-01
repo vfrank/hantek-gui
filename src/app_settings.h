@@ -47,7 +47,8 @@ typedef struct {
 } app_settings_t;
 
 /* Default preferences match the existing controller and UI. */
-void app_settings_init(app_settings_t *settings, bool use_hantek);
+void app_settings_init(app_settings_t *settings,
+    double first_channel_volts_per_div, unsigned enabled_channel_mask);
 /* Range values must be positive and finite. Membership in a backend's
  * range table is resolved by the controller, not the settings file.
  */
@@ -56,19 +57,22 @@ bool app_settings_validate(const app_settings_t *settings);
 /* Newly allocated path; caller frees with g_free. Honors XDG_CONFIG_HOME. */
 char *app_settings_default_path(void);
 
-/* Missing file/profile or invalid individual keys use defaults.
+/* Profile names are 1..32 ASCII letters, digits, underscores or hyphens;
+ * "File" is reserved. Missing file/profile or invalid individual keys use
+ * the supplied defaults. Defaults must be valid; may alias settings.
  * Parse, I/O or schema-version errors return false; output is unchanged.
  * The caller may pass NULL for error, otherwise follows GError convention.
  */
 bool app_settings_load(
-    const char *path, bool use_hantek, app_settings_t *settings, GError **error);
+    const char *path, const char *profile, const app_settings_t *defaults,
+    app_settings_t *settings, GError **error);
 
 /* Validate first, then replace only the selected profile.
  * Preserve other profile and unknown keys. Create parent directory as
  * required. Existing malformed/unsupported files are not overwritten.
  */
 bool app_settings_save(
-    const char *path, bool use_hantek, const app_settings_t *settings,
+    const char *path, const char *profile, const app_settings_t *settings,
     GError **error);
 
 #endif

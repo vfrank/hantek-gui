@@ -18,6 +18,7 @@ static void test_registry(void)
           (size_t)(SCOPE_BACKEND_SIMULATOR + SCOPE_BACKEND_HANTEK));
     CHECK(backend_at(backend_count()) == NULL);
     CHECK(backend_find(NULL) == NULL);
+    CHECK(backend_preferences(NULL) == NULL);
     CHECK(backend_find("") == NULL);
     CHECK(backend_find("unknown") == NULL);
     CHECK((backend_find("simulator") != NULL) ==
@@ -31,6 +32,20 @@ static void test_registry(void)
         CHECK(backend_id(backend) && *backend_id(backend));
         CHECK(backend_label(backend) && *backend_label(backend));
         CHECK(backend_find(backend_id(backend)) == backend);
+        const backend_preferences_t *prefs = backend_preferences(backend);
+        CHECK(prefs && prefs->profile && *prefs->profile);
+        if (!strcmp(backend_id(backend), "hantek")) {
+            CHECK(!strcmp(prefs->profile, "Hantek"));
+            CHECK(prefs->first_channel_volts_per_div == .1);
+            CHECK(prefs->enabled_channel_mask == 0x01);
+        } else if (!strcmp(backend_id(backend), "simulator")) {
+            CHECK(!strcmp(prefs->profile, "Simulator"));
+            CHECK(prefs->first_channel_volts_per_div == .5);
+            CHECK(prefs->enabled_channel_mask == 0x03);
+        }
+        for (size_t j = 0; j < i; ++j)
+            CHECK(strcmp(prefs->profile,
+                  backend_preferences(backend_at(j))->profile) != 0);
         for (size_t j = 0; j < i; ++j)
             CHECK(strcmp(backend_id(backend), backend_id(backend_at(j))) != 0);
     }

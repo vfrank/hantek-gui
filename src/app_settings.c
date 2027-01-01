@@ -30,7 +30,8 @@ static bool valid_range(double value)
     return isfinite(value) && value > 0.0;
 }
 
-void app_settings_init(app_settings_t *settings, bool use_hantek)
+void app_settings_init(app_settings_t *settings,
+    double first_channel_volts_per_div, unsigned enabled_channel_mask)
 {
     if (!settings)
         return;
@@ -38,8 +39,10 @@ void app_settings_init(app_settings_t *settings, bool use_hantek)
     *settings = (app_settings_t){0};
     waveform_display_init(&settings->display);
     waveform_cursors_init(&settings->cursors);
-    settings->display.channels[0].volts_per_div = use_hantek ? .1 : .5;
-    settings->display.channels[1].visible = !use_hantek;
+    settings->display.channels[0].volts_per_div = first_channel_volts_per_div;
+    for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch)
+        settings->display.channels[ch].visible =
+            (enabled_channel_mask & (1u << ch)) != 0;
     settings->display.channels[1].volts_per_div = .5;
     settings->display.channels[1].zero_position_div = -2.0;
     settings->measurements[0] = APP_MEAS_MEAN;
@@ -192,14 +195,22 @@ static app_measurement_t get_measurement(GKeyFile *file, const char *group,
     return fallback;
 }
 
-static const char *profile(bool use_hantek)
+static bool profile_valid(const char *name)
 {
-    return use_hantek ? "Hantek" : "Simulator";
+    if (!name || !*name || strlen(name) > 32 || !strcmp(name, "File"))
+        return false;
+
+    for (const char *p = name; *p; ++p) {
+        if (!((*p >= 'A' && *p <= 'Z') ||
+              (*p >= 'a' && *p <= 'z') ||
+              (*p >= '0' && *p <= '9') || *p == '_' || *p == '-'))
+            return false;
+    }
+    return true;
 }
 
-static void read_profile(GKeyFile *f, bool use_hantek, app_settings_t *s)
+static void read_profile(GKeyFile *f, const char *root, app_settings_t *s)
 {
-    const char *root = profile(use_hantek);
     char group[48], key[24];
     const double half = WAVEFORM_CURSOR_VERTICAL_DIVISIONS / 2.0;
 
@@ -217,6 +228,7 @@ static void read_profile(GKeyFile *f, bool use_hantek, app_settings_t *s)
     for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch) {
         waveform_channel_display_t *c = &s->display.channels[ch];
         g_snprintf(group, sizeof(group), "%s.Channel%u", root, ch + 1);
+        const bool default_visible = c->visible;
         c->visible = get_bool(f, group, "enabled", c->visible);
         c->volts_per_div = get_range(f, group, "volts-per-div",
             c->volts_per_div);
@@ -229,7 +241,8 @@ static void read_profile(GKeyFile *f, bool use_hantek, app_settings_t *s)
         s->bandwidth_limit[ch] = get_bool(f, group, "bandwidth-limit",
             s->bandwidth_limit[ch]);
         s->channel_expanded[ch] = c->visible &&
-            get_bool(f, group, "expanded", c->visible);
+            get_bool(f, group, "expanded",
+                default_visible == c->visible ? s->channel_expanded[ch] : c->visible);
     }
 
     g_snprintf(group, sizeof(group), "%s.Cursors", root);
@@ -263,19 +276,19 @@ static void read_profile(GKeyFile *f, bool use_hantek, app_settings_t *s)
     s->controls_visible = get_bool(f, group, "controls-visible", s->controls_visible);
 }
 
-bool app_settings_load(const char *path, bool use_hantek,
-    app_settings_t *settings, GError **error)
+bool app_settings_load(const char *path, const char *profile,
+    const app_settings_t *defaults, app_settings_t *settings, GError **error)
 {
-    if (!path || !*path || !settings)
+    if (!path || !*path || !settings || !profile_valid(profile) ||
+        !app_settings_validate(defaults))
         return invalid(error, "Invalid settings load arguments");
 
     GKeyFile *file = g_key_file_new();
-    app_settings_t candidate;
-    app_settings_init(&candidate, use_hantek);
+    app_settings_t candidate = *defaults;
     bool ok = read_file(file, path, error);
 
     if (ok) {
-        read_profile(file, use_hantek, &candidate);
+        read_profile(file, profile, &candidate);
         if (!app_settings_validate(&candidate))
             ok = invalid(error, "Invalid normalized settings");
         else
@@ -286,9 +299,8 @@ bool app_settings_load(const char *path, bool use_hantek,
     return ok;
 }
 
-static void write_profile(GKeyFile *f, bool use_hantek, const app_settings_t *s)
+static void write_profile(GKeyFile *f, const char *root, const app_settings_t *s)
 {
-    const char *root = profile(use_hantek);
     char group[48], key[24];
 
     g_key_file_set_integer(f, "File", "version", SETTINGS_VERSION);
@@ -336,17 +348,18 @@ static void write_profile(GKeyFile *f, bool use_hantek, const app_settings_t *s)
     g_key_file_set_boolean(f, group, "controls-visible", s->controls_visible);
 }
 
-bool app_settings_save(const char *path, bool use_hantek,
+bool app_settings_save(const char *path, const char *profile,
     const app_settings_t *settings, GError **error)
 {
-    if (!path || !*path || !app_settings_validate(settings))
+    if (!path || !*path || !profile_valid(profile) ||
+        !app_settings_validate(settings))
         return invalid(error, "Invalid settings save arguments");
 
     GKeyFile *file = g_key_file_new();
     bool ok = read_file(file, path, error);
 
     if (ok) {
-        write_profile(file, use_hantek, settings);
+        write_profile(file, profile, settings);
         gsize length = 0;
         char *contents = g_key_file_to_data(file, &length, error);
         ok = contents != NULL;

@@ -8,6 +8,20 @@
 typedef struct backend_descriptor backend_descriptor_t;
 typedef struct backend_instance backend_instance_t;
 
+/* UI startup preferences belonging to a backend, not to the settings parser.
+ * Profile names are stable, unique ASCII identifiers (1..32 characters,
+ * letters, digits, underscore or hyphen). "File" is reserved.
+ * Existing profile names must not change when labels or IDs change.
+ */
+typedef struct {
+    const char *profile;
+    double first_channel_volts_per_div;
+    unsigned enabled_channel_mask;
+} backend_preferences_t;
+
+const backend_preferences_t *backend_preferences(
+    const backend_descriptor_t *backend);
+
 size_t backend_count(void);
 const backend_descriptor_t *backend_at(size_t index);
 const backend_descriptor_t *backend_find(const char *id);

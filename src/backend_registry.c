@@ -17,6 +17,7 @@
 struct backend_descriptor {
     const char *id;
     const char *label;
+    backend_preferences_t preferences;
     acquisition_source_t (*create)(void);
     void (*destroy_context)(void *);
 };
@@ -53,10 +54,10 @@ static acquisition_source_t create_hantek(void)
 /* Ordering also defines the default backend. */
 static const backend_descriptor_t backends[] = {
 #if SCOPE_BACKEND_SIMULATOR
-    { "simulator", "Simulator", create_simulator, free },
+    { "simulator", "Simulator", { "Simulator", .5, 0x03 }, create_simulator, free },
 #endif
 #if SCOPE_BACKEND_HANTEK
-    { "hantek", "Hantek USB", create_hantek, free },
+    { "hantek", "Hantek USB", { "Hantek", .1, 0x01 }, create_hantek, free },
 #endif
 };
 
@@ -90,6 +91,12 @@ const char *backend_id(const backend_descriptor_t *backend)
 const char *backend_label(const backend_descriptor_t *backend)
 {
     return backend ? backend->label : NULL;
+}
+
+const backend_preferences_t *backend_preferences(
+    const backend_descriptor_t *backend)
+{
+    return backend ? &backend->preferences : NULL;
 }
 
 backend_selection_result_t backend_select(

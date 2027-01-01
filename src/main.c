@@ -18,7 +18,7 @@
 #include "app_settings.h"
 
 typedef struct {
-    bool use_hantek; /* legacy settings profile selector */
+    const char *settings_profile; /* borrowed from static backend descriptor */
     backend_instance_t *backend;
     bool save_allowed;
     char *path;
@@ -81,7 +81,7 @@ static gboolean on_window_close_request(
     snapshot.window_maximized = gtk_window_is_maximized(window);
 
     GError *error = NULL;
-    if (!app_settings_save(session->path, session->use_hantek,
+    if (!app_settings_save(session->path, session->settings_profile,
                            &snapshot, &error)) {
         g_warning("Cannot save settings: %s",
                   error ? error->message : "unknown error");
@@ -349,9 +349,7 @@ static void on_activate(
     if (!backend)
         return;
 
-    /* Preserve the existing two settings profiles until the settings
-     * layer is generalized to named backend profiles. */
-    bool use_hantek = strcmp(backend_id(backend), "hantek") == 0;
+    const backend_preferences_t *preferences = backend_preferences(backend);
 
     GtkWindow *existing =
         gtk_application_get_active_window(app);
@@ -372,7 +370,7 @@ static void on_activate(
     g_free(title);
 
     window_settings_t *session = g_new0(window_settings_t, 1);
-    session->use_hantek = use_hantek;
+    session->settings_profile = preferences->profile;
     session->backend = backend_instance_create(backend);
     if (!session->backend) {
         g_warning("Cannot create backend '%s'", backend_id(backend));
@@ -381,11 +379,14 @@ static void on_activate(
         return;
     }
     session->path = app_settings_default_path();
-    app_settings_init(&session->settings, use_hantek);
+    app_settings_init(&session->settings,
+        preferences->first_channel_volts_per_div,
+        preferences->enabled_channel_mask);
 
     GError *error = NULL;
     session->save_allowed = app_settings_load(
-        session->path, use_hantek, &session->settings, &error);
+        session->path, session->settings_profile, &session->settings,
+        &session->settings, &error);
     if (!session->save_allowed) {
         g_warning("Cannot load settings: %s; using defaults (saving disabled)",
                   error ? error->message : "unknown error");

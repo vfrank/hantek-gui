@@ -23,10 +23,22 @@ static void write_text(const char *text)
     CHECK(!error);
 }
 
+static const char *profile(bool hantek)
+{
+    return hantek ? "Hantek" : "Simulator";
+}
+
+static void defaults_init(app_settings_t *s, bool hantek)
+{
+    app_settings_init(s, hantek ? .1 : .5, hantek ? 0x01 : 0x03);
+}
+
 static void load(bool hantek, app_settings_t *s)
 {
     GError *error = NULL;
-    if (!app_settings_load(path, hantek, s, &error)) {
+    app_settings_t defaults;
+    defaults_init(&defaults, hantek);
+    if (!app_settings_load(path, profile(hantek), &defaults, s, &error)) {
         fprintf(stderr, "Load: %s\n", error ? error->message : "unknown error");
         exit(EXIT_FAILURE);
     }
@@ -36,7 +48,7 @@ static void load(bool hantek, app_settings_t *s)
 static void save(bool hantek, const app_settings_t *s)
 {
     GError *error = NULL;
-    if (!app_settings_save(path, hantek, s, &error)) {
+    if (!app_settings_save(path, profile(hantek), s, &error)) {
         fprintf(stderr, "Save: %s\n", error ? error->message : "unknown error");
         exit(EXIT_FAILURE);
     }
@@ -80,8 +92,8 @@ static void equal(const app_settings_t *a, const app_settings_t *b)
 static void test_defaults(void)
 {
     app_settings_t hardware, simulator, loaded;
-    app_settings_init(&hardware, true);
-    app_settings_init(&simulator, false);
+    defaults_init(&hardware, true);
+    defaults_init(&simulator, false);
     CHECK(app_settings_validate(&hardware) && app_settings_validate(&simulator));
     CHECK(hardware.display.channels[0].volts_per_div == .1);
     CHECK(!hardware.display.channels[1].visible);
@@ -105,7 +117,7 @@ static void test_defaults(void)
 static app_settings_t customized(bool hantek)
 {
     app_settings_t s;
-    app_settings_init(&s, hantek);
+    defaults_init(&s, hantek);
     s.display.seconds_per_div = hantek ? 20e-9 : 500e-6;
     s.display.horizontal_position_div = 7.25;
     for (unsigned i = 0; i < WAVEFORM_MAX_CHANNELS; ++i) {
@@ -210,7 +222,7 @@ static void test_backend_independent_ranges(void)
         "[Hantek]\nseconds-per-div=0\n"
         "[Hantek.Channel1]\nvolts-per-div=-1\n");
     load(true, &after);
-    app_settings_init(&before, true);
+    defaults_init(&before, true);
     CHECK(after.display.seconds_per_div == before.display.seconds_per_div);
     CHECK(after.display.channels[0].volts_per_div ==
           before.display.channels[0].volts_per_div);
@@ -259,10 +271,10 @@ static void test_transactional_errors(void)
         write_text(bad[i]);
         s = expected;
         GError *error = NULL;
-        CHECK(!app_settings_load(path, true, &s, &error) && error);
+        CHECK(!app_settings_load(path, "Hantek", &expected, &s, &error) && error);
         g_clear_error(&error);
         equal(&s, &expected);
-        CHECK(!app_settings_save(path, true, &s, &error) && error);
+        CHECK(!app_settings_save(path, "Hantek", &s, &error) && error);
         g_clear_error(&error);
         char *contents = NULL;
         CHECK(g_file_get_contents(path, &contents, NULL, NULL));
@@ -279,17 +291,92 @@ static void test_validation(void)
     write_text("[File]\nversion=1\n");
     s.display.seconds_per_div = NAN;
     CHECK(!app_settings_validate(&s));
-    CHECK(!app_settings_save(path, true, &s, NULL));
+    CHECK(!app_settings_save(path, "Hantek", &s, NULL));
     s = customized(true);
     s.cursors.voltage_channel = WAVEFORM_MAX_CHANNELS;
     CHECK(!app_settings_validate(&s));
     s = customized(true);
     s.measurements[0] = APP_MEAS_COUNT;
     CHECK(!app_settings_validate(&s));
-    CHECK(!app_settings_load(NULL, true, &loaded, NULL));
-    CHECK(!app_settings_load(path, true, NULL, NULL));
-    CHECK(!app_settings_save(path, true, NULL, NULL));
+    s = customized(true);
+    CHECK(!app_settings_load(NULL, "Hantek", &s, &loaded, NULL));
+    CHECK(!app_settings_load(path, "Hantek", &s, NULL, NULL));
+    CHECK(!app_settings_save(path, "Hantek", NULL, NULL));
     puts("test_validation: PASS");
+}
+
+static void test_named_profiles(void)
+{
+    /* Third backend, no special-case code in the settings parser. */
+    const char *name = "atlas-v2";
+    app_settings_t defaults, loaded, hardware, simulator;
+    app_settings_init(&defaults, .075, 0x01);
+    defaults.channel_expanded[0] = false;
+    CHECK(app_settings_validate(&defaults));
+    hardware = customized(true);
+    simulator = customized(false);
+    save(true, &hardware);
+    save(false, &simulator);
+
+    CHECK(app_settings_load(path, name, &defaults, &loaded, NULL));
+    equal(&defaults, &loaded);
+
+    loaded.window_width = 853;
+    loaded.display.channels[0].volts_per_div = .125;
+    CHECK(app_settings_save(path, name, &loaded, NULL));
+    app_settings_t expected = loaded;
+    CHECK(app_settings_load(path, name, &defaults, &loaded, NULL));
+    equal(&expected, &loaded);
+    load(true, &loaded);
+    equal(&hardware, &loaded);
+    load(false, &loaded);
+    equal(&simulator, &loaded);
+
+    /* The maximum name length must not truncate derived group names. */
+    const char *long_name = "abcdefghijklmnopqrstuvwxyz012345";
+    CHECK(strlen(long_name) == 32);
+    CHECK(app_settings_save(path, long_name, &expected, NULL));
+    CHECK(app_settings_load(path, long_name, &defaults, &loaded, NULL));
+    equal(&expected, &loaded);
+
+    /* Alias defaults/output as in the application startup. */
+    loaded = defaults;
+    CHECK(app_settings_load(path, name, &loaded, &loaded, NULL));
+    equal(&expected, &loaded);
+    puts("test_named_profiles: PASS");
+}
+
+static void test_invalid_profiles(void)
+{
+    static const char *const bad[] = {
+        NULL, "", "File", "a.b", "a b", "a[b]", "a\nb",
+        "abcdefghijklmnopqrstuvwxyz0123456"
+    };
+    app_settings_t defaults = customized(true), loaded = defaults;
+    char *before = NULL;
+    CHECK(g_file_get_contents(path, &before, NULL, NULL));
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(bad); ++i) {
+        GError *error = NULL;
+        CHECK(!app_settings_load(path, bad[i], &defaults, &loaded, &error));
+        CHECK(error);
+        g_clear_error(&error);
+        equal(&defaults, &loaded);
+        CHECK(!app_settings_save(path, bad[i], &defaults, &error));
+        CHECK(error);
+        g_clear_error(&error);
+    }
+    CHECK(!app_settings_load(path, "Atlas", NULL, &loaded, NULL));
+    app_settings_t invalid_defaults = defaults;
+    invalid_defaults.window_width = 0;
+    CHECK(!app_settings_load(path, "Atlas", &invalid_defaults, &loaded, NULL));
+    equal(&defaults, &loaded);
+    char *after = NULL;
+    CHECK(g_file_get_contents(path, &after, NULL, NULL));
+    CHECK(!strcmp(before, after));
+    g_free(before);
+    g_free(after);
+    puts("test_invalid_profiles: PASS");
 }
 
 int main(void)
@@ -308,6 +395,8 @@ int main(void)
     test_unknown_keys();
     test_transactional_errors();
     test_validation();
+    test_named_profiles();
+    test_invalid_profiles();
     CHECK(unlink(path) == 0);
     CHECK(rmdir(parent) == 0);
     CHECK(rmdir(directory) == 0);
