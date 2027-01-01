@@ -1,6 +1,7 @@
 #include "waveform_view.h"
 #include "channel_palette.h"
 #include "measurement_format.h"
+#include "waveform_zoom.h"
 
 #include <math.h>
 
@@ -36,6 +37,15 @@ typedef struct {
     waveform_data_t data;
     waveform_display_t display;
     waveform_cursors_t cursors;
+    waveform_zoom_t zoom;
+    bool zoom_allowed;
+    bool panning;
+    bool pan_moved;
+    double pan_start_div;
+    double pan_width;
+    bool pointer_known;
+    double pointer_x;
+    double pointer_y;
     unsigned trigger_channel;
     double trigger_level_volts;
 
@@ -84,7 +94,10 @@ static bool trigger_hit_test(
     double x,
     double y)
 {
-    if (!state->data.triggered)
+    /* The zoomed trigger marker is informational. Reset the view
+     * before changing the hardware horizontal trigger position.
+     */
+    if (!state->data.triggered || waveform_zoom_active(&state->zoom))
         return false;
 
     double width =
@@ -306,6 +319,9 @@ static void on_drag_begin(
             GTK_EVENT_CONTROLLER(gesture));
 
     state->drag_type = DRAG_NONE;
+
+    if (state->panning)
+        goto denied;
 
     state->drag_plot_width =
         gtk_widget_get_width(widget)
@@ -613,9 +629,15 @@ static void on_pointer_motion(
         gtk_event_controller_get_widget(
             GTK_EVENT_CONTROLLER(motion));
 
+    state->pointer_known = true;
+    state->pointer_x = x;
+    state->pointer_y = y;
+
     const char *cursor = NULL;
 
-    if (state->drag_type == DRAG_TRIGGER ||
+    if (state->panning) {
+        cursor = "grabbing";
+    } else if (state->drag_type == DRAG_TRIGGER ||
         state->drag_type == DRAG_TIME_CURSOR) {
 
         cursor = "ew-resize";
@@ -662,7 +684,9 @@ static void on_pointer_leave(
     waveform_view_state_t *state =
         user_data;
 
-    if (state->drag_type != DRAG_NONE)
+    state->pointer_known = false;
+
+    if (state->drag_type != DRAG_NONE || state->panning)
         return;
 
     GtkWidget *widget =
@@ -692,6 +716,133 @@ static void on_drag_cancel(
     gtk_widget_set_cursor_from_name(
         widget, NULL);
 
+    gtk_widget_queue_draw(widget);
+}
+
+static bool point_in_plot(GtkWidget *widget, double x, double y)
+{
+    return isfinite(x) && isfinite(y) &&
+        x >= DISPLAY_MARGIN && y >= DISPLAY_MARGIN &&
+        x <= gtk_widget_get_width(widget) - DISPLAY_MARGIN &&
+        y <= gtk_widget_get_height(widget) - DISPLAY_MARGIN &&
+        gtk_widget_get_width(widget) > 2.0 * DISPLAY_MARGIN &&
+        gtk_widget_get_height(widget) > 2.0 * DISPLAY_MARGIN;
+}
+
+static gboolean on_zoom_scroll(
+    GtkEventControllerScroll *scroll, double dx, double dy, gpointer user_data)
+{
+    (void)dx;
+    waveform_view_state_t *state = user_data;
+    GtkWidget *widget = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(scroll));
+
+    if (!state->zoom_allowed || !state->zoom.available ||
+        state->panning || state->drag_type != DRAG_NONE ||
+        !state->pointer_known || !isfinite(dy) || dy == 0.0 ||
+        !point_in_plot(widget, state->pointer_x, state->pointer_y))
+        return FALSE;
+
+    const double width = gtk_widget_get_width(widget) - 2.0 * DISPLAY_MARGIN;
+    const double anchor = (state->pointer_x - DISPLAY_MARGIN) / width;
+    const double magnification = pow(1.5, -CLAMP(dy, -8.0, 8.0));
+
+    if (waveform_zoom_at(&state->zoom, anchor, magnification))
+        gtk_widget_queue_draw(widget);
+
+    /* Consume wheel events over the plot even at either zoom limit. */
+    return TRUE;
+}
+
+static void on_pan_begin(
+    GtkGestureDrag *gesture, double x, double y, gpointer user_data)
+{
+    waveform_view_state_t *state = user_data;
+    GtkWidget *widget = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(gesture));
+
+    state->panning = false;
+
+    if (!state->zoom_allowed || !state->zoom.available ||
+        state->drag_type != DRAG_NONE || !point_in_plot(widget, x, y)) {
+        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_DENIED);
+        return;
+    }
+
+    state->panning = true;
+    state->pan_moved = false;
+    state->pan_start_div = state->zoom.start_div;
+    state->pan_width = gtk_widget_get_width(widget) - 2.0 * DISPLAY_MARGIN;
+
+    /* Wait for movement before claiming, so a middle double-click
+     * can be recognized by the grouped click gesture.
+     */
+}
+
+static void on_pan_update(
+    GtkGestureDrag *gesture, double dx, double dy, gpointer user_data)
+{
+    (void)dy;
+    waveform_view_state_t *state = user_data;
+
+    if (!state->panning || !state->zoom_allowed ||
+        !isfinite(dx) || state->pan_width <= 0.0)
+        return;
+
+    GtkWidget *widget = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(gesture));
+
+    if (!state->pan_moved) {
+        if (fabs(dx) < 2.0)
+            return;
+        state->pan_moved = true;
+        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+        gtk_widget_set_cursor_from_name(widget, "grabbing");
+    }
+
+    if (waveform_zoom_pan(&state->zoom, state->pan_start_div,
+            dx / state->pan_width))
+        gtk_widget_queue_draw(widget);
+}
+
+static void on_pan_end(
+    GtkGestureDrag *gesture, double dx, double dy, gpointer user_data)
+{
+    waveform_view_state_t *state = user_data;
+
+    if (!state->panning)
+        return;
+
+    on_pan_update(gesture, dx, dy, user_data);
+    state->panning = false;
+    gtk_widget_set_cursor_from_name(gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(gesture)), NULL);
+}
+
+static void on_pan_cancel(
+    GtkGesture *gesture, GdkEventSequence *sequence, gpointer user_data)
+{
+    (void)sequence;
+    waveform_view_state_t *state = user_data;
+    state->panning = false;
+    gtk_widget_set_cursor_from_name(gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(gesture)), NULL);
+}
+
+static void on_middle_released(
+    GtkGestureClick *gesture, int n_press, double x, double y, gpointer user_data)
+{
+    waveform_view_state_t *state = user_data;
+    GtkWidget *widget = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(gesture));
+
+    if (n_press != 2 || !state->zoom_allowed ||
+        state->drag_type != DRAG_NONE || !point_in_plot(widget, x, y))
+        return;
+
+    state->panning = false;
+    waveform_zoom_reset(&state->zoom);
+    gtk_widget_set_cursor_from_name(widget, NULL);
     gtk_widget_queue_draw(widget);
 }
 
@@ -773,6 +924,7 @@ static double sample_to_x(
     const plot_area_t *area,
     const waveform_data_t *data,
     const waveform_display_t *display,
+    const waveform_zoom_t *zoom,
     uint32_t index)
 {
     double pixels_per_div =
@@ -790,9 +942,9 @@ static double sample_to_x(
         data->triggered ?
         display->horizontal_position_div : 0.0;
 
-    return area->x +
-        (position +
-         time / display->seconds_per_div) *
+    const double original_div = position + time / display->seconds_per_div;
+
+    return area->x + waveform_zoom_to_view(zoom, original_div) *
         pixels_per_div;
 }
 
@@ -1019,8 +1171,8 @@ static void draw_trigger_marker(
     if (!state->data.triggered)
         return;
 
-    double position =
-        state->display.horizontal_position_div;
+    double position = waveform_zoom_to_view(&state->zoom,
+        state->display.horizontal_position_div);
 
     if (!isfinite(position) ||
         position < 0.0 ||
@@ -1106,7 +1258,7 @@ static void draw_waveforms(
              i++) {
 
             double x = sample_to_x(
-                area, data, display, i);
+                area, data, display, &state->zoom, i);
 
             double y = voltage_to_y(
                 area, cfg, channel->samples[i]);
@@ -1301,6 +1453,27 @@ static double draw_cursor_readout_row(
     return top + height + gap;
 }
 
+static bool measure_view_cursors(
+    const waveform_view_state_t *state, waveform_cursor_measurements_t *result)
+{
+    if (!waveform_zoom_active(&state->zoom))
+        return waveform_cursors_measure(&state->cursors, &state->display,
+            state->data.triggered, result);
+
+    waveform_display_t effective = state->display;
+    effective.seconds_per_div = waveform_zoom_seconds_per_div(
+        &state->zoom, effective.seconds_per_div);
+
+    const double original_origin = state->data.triggered
+        ? state->display.horizontal_position_div : 0.0;
+
+    const double visible_origin = waveform_zoom_to_view(
+        &state->zoom, original_origin);
+
+    return waveform_cursors_measure_at_origin(
+        &state->cursors, &effective, visible_origin, result);
+}
+
 static void draw_cursor_readouts(
     cairo_t *cr, const plot_area_t *area,
     const waveform_view_state_t *state)
@@ -1312,8 +1485,7 @@ static void draw_cursor_readouts(
         return;
 
     waveform_cursor_measurements_t result;
-    if (!waveform_cursors_measure(&state->cursors, &state->display,
-            state->data.triggered, &result))
+    if (!measure_view_cursors(state, &result))
         return;
 
     cairo_save(cr);
@@ -1362,6 +1534,45 @@ static void draw_cursor_readouts(
     cairo_restore(cr);
 }
 
+static void draw_zoom_readout(
+    cairo_t *cr, const plot_area_t *area, const waveform_view_state_t *state)
+{
+    if (!waveform_zoom_active(&state->zoom))
+        return;
+
+    char value[40], label[96];
+    format_measurement(value, sizeof(value),
+        waveform_zoom_seconds_per_div(&state->zoom,
+            state->display.seconds_per_div), UNIT_SECONDS);
+
+    g_snprintf(label, sizeof(label), "Zoom ×%.3g   %s/div",
+        HORIZONTAL_DIVISIONS / state->zoom.span_div, value);
+
+    cairo_save(cr);
+    cairo_select_font_face(cr, "Monospace",
+        CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 12.0);
+
+    cairo_text_extents_t extents;
+    cairo_text_extents(cr, label, &extents);
+
+    if (extents.width + 12.0 <= area->width && area->height >= 22.0) {
+        double x = area->x + area->width - extents.width - 10.0;
+        double y = area->y + area->height - 10.0;
+
+        cairo_set_source_rgba(cr, 0.03, 0.05, 0.07, 0.94);
+        cairo_rectangle(cr, x - 4.0, y - extents.height - 3.0,
+            extents.width + 8.0, extents.height + 6.0);
+        cairo_fill(cr);
+        cairo_set_source_rgb(cr, 0.85, 0.9, 1.0);
+        cairo_move_to(cr, x - extents.x_bearing,
+            y - extents.height - extents.y_bearing);
+        cairo_show_text(cr, label);
+    }
+
+    cairo_restore(cr);
+}
+
 static void on_draw(
     GtkDrawingArea *drawing_area,
     cairo_t *cr,
@@ -1396,6 +1607,7 @@ static void on_draw(
 
     draw_waveforms(cr, &area, state);
 
+    draw_zoom_readout(cr, &area, state);
     draw_cursors(cr, &area, state);
     draw_cursor_readouts(cr, &area, state);
 
@@ -1418,6 +1630,7 @@ GtkWidget *waveform_view_new(void)
 
     waveform_display_init(&state->display);
     waveform_cursors_init(&state->cursors);
+    waveform_zoom_configure(&state->zoom, &state->data, &state->display);
 
     g_object_set_data_full(
         G_OBJECT(widget),
@@ -1471,10 +1684,33 @@ GtkWidget *waveform_view_new(void)
           widget,
           GTK_EVENT_CONTROLLER(drag));
 
+    /* Independent software zoom and middle-button navigation. */
+    GtkEventController *scroll = gtk_event_controller_scroll_new(
+        GTK_EVENT_CONTROLLER_SCROLL_VERTICAL |
+        GTK_EVENT_CONTROLLER_SCROLL_DISCRETE);
+    g_signal_connect(scroll, "scroll", G_CALLBACK(on_zoom_scroll), state);
+    gtk_widget_add_controller(widget, scroll);
+
+    GtkGesture *pan = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(pan), GDK_BUTTON_MIDDLE);
+    g_signal_connect(pan, "drag-begin", G_CALLBACK(on_pan_begin), state);
+    g_signal_connect(pan, "drag-update", G_CALLBACK(on_pan_update), state);
+    g_signal_connect(pan, "drag-end", G_CALLBACK(on_pan_end), state);
+    g_signal_connect(pan, "cancel", G_CALLBACK(on_pan_cancel), state);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(pan));
+
+    GtkGesture *reset = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(reset), GDK_BUTTON_MIDDLE);
+    g_signal_connect(reset, "released", G_CALLBACK(on_middle_released), state);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(reset));
+    gtk_gesture_group(pan, reset);
+
     /* Mouse cursor management. */
 
     GtkEventController *motion =
        gtk_event_controller_motion_new();
+
+    g_signal_connect(motion, "enter", G_CALLBACK(on_pointer_motion), state);
 
     g_signal_connect(
           motion,
@@ -1512,6 +1748,10 @@ void waveform_view_set_data(
         return;
 
     state->data = *data;
+    if (state->panning)
+        gtk_widget_set_cursor_from_name(widget, NULL);
+    state->panning = false;
+    waveform_zoom_configure(&state->zoom, &state->data, &state->display);
 
     gtk_widget_queue_draw(widget);
 }
@@ -1526,7 +1766,18 @@ void waveform_view_set_display(
     if (!state || !display)
         return;
 
+    bool horizontal_changed =
+        state->display.seconds_per_div != display->seconds_per_div ||
+        state->display.horizontal_position_div != display->horizontal_position_div;
+
     state->display = *display;
+
+    if (horizontal_changed) {
+        if (state->panning)
+            gtk_widget_set_cursor_from_name(widget, NULL);
+        state->panning = false;
+        waveform_zoom_configure(&state->zoom, &state->data, &state->display);
+    }
 
     gtk_widget_queue_draw(widget);
 }
@@ -1636,6 +1887,22 @@ bool waveform_view_get_cursor_measurements(
     GtkWidget *widget, waveform_cursor_measurements_t *result)
 {
     waveform_view_state_t *state = get_state(widget);
-    return state && waveform_cursors_measure(&state->cursors,
-        &state->display, state->data.triggered, result);
+    return state && measure_view_cursors(state, result);
+}
+
+
+void waveform_view_set_zoom_allowed(GtkWidget *widget, bool allowed)
+{
+    waveform_view_state_t *state = get_state(widget);
+    if (!state || state->zoom_allowed == allowed)
+        return;
+
+    state->zoom_allowed = allowed;
+
+    if (!allowed) {
+        state->panning = false;
+        waveform_zoom_reset(&state->zoom);
+        gtk_widget_set_cursor_from_name(widget, NULL);
+        gtk_widget_queue_draw(widget);
+    }
 }

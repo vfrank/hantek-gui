@@ -58,4 +58,7 @@ bool waveform_view_set_cursor_channel(
 bool waveform_view_get_cursor_measurements(
     GtkWidget *widget, waveform_cursor_measurements_t *result);
 
+/* Software navigation is enabled only for stopped acquisition. */
+void waveform_view_set_zoom_allowed(GtkWidget *widget, bool allowed);
+
 #endif

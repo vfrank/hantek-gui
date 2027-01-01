@@ -66,4 +66,14 @@ bool waveform_cursors_measure(
     bool triggered,
     waveform_cursor_measurements_t *result);
 
+/* For a software-zoomed view the original reference may be off-screen.
+ * The caller supplies its position in visible divisions, and display
+ * seconds_per_div must describe the zoomed view.
+ */
+bool waveform_cursors_measure_at_origin(
+    const waveform_cursors_t *cursors,
+    const waveform_display_t *display,
+    double time_origin_div,
+    waveform_cursor_measurements_t *result);
+
 #endif

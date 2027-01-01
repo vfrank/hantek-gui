@@ -64,20 +64,19 @@ bool waveform_cursors_set_channel(
 static void measure_time(
     const waveform_cursors_t *cursors,
     const waveform_display_t *display,
-    bool triggered,
+    double origin,
     waveform_cursor_measurements_t *result)
 {
     if (!cursors->time_enabled)
         return;
 
     const double scale = display->seconds_per_div;
-    const double origin = triggered ? display->horizontal_position_div : 0.0;
     const double a = cursors->time_div[0];
     const double b = cursors->time_div[1];
     const double limit = WAVEFORM_CURSOR_HORIZONTAL_DIVISIONS;
 
     if (!isfinite(scale) || scale <= 0.0 ||
-        !in_range(origin, 0.0, limit) ||
+        !isfinite(origin) ||
         !in_range(a, 0.0, limit) || !in_range(b, 0.0, limit))
         return;
 
@@ -146,18 +145,36 @@ static void measure_voltage(
     result->delta_voltage_v = delta;
 }
 
-bool waveform_cursors_measure(
+bool waveform_cursors_measure_at_origin(
     const waveform_cursors_t *cursors,
     const waveform_display_t *display,
-    bool triggered,
+    double time_origin_div,
     waveform_cursor_measurements_t *result)
 {
     if (!cursors || !display || !result)
         return false;
 
     waveform_cursor_measurements_t measurements = {0};
-    measure_time(cursors, display, triggered, &measurements);
+    measure_time(cursors, display, time_origin_div, &measurements);
     measure_voltage(cursors, display, &measurements);
     *result = measurements;
     return true;
+}
+
+
+bool waveform_cursors_measure(
+    const waveform_cursors_t *cursors,
+    const waveform_display_t *display,
+    bool triggered,
+    waveform_cursor_measurements_t *result)
+{
+    if (!display)
+        return false;
+
+    double origin = triggered ? display->horizontal_position_div : 0.0;
+
+    if (!in_range(origin, 0.0, WAVEFORM_CURSOR_HORIZONTAL_DIVISIONS))
+        origin = NAN;
+
+    return waveform_cursors_measure_at_origin(cursors, display, origin, result);
 }

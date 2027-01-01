@@ -390,6 +390,13 @@ static gboolean on_refresh_timer(
             &controller->receive_frame);
     }
 
+    /* SINGLE becomes STOPPED when its frame is complete. Also keep
+     * navigation disabled while zero calibration owns the hardware.
+     */
+    waveform_view_set_zoom_allowed(controller->waveform,
+        acquisition_worker_get_mode(controller->worker) == ACQUISITION_STOPPED &&
+        !controller_calibration_active(controller));
+
     update_acquisition_status(controller);
     update_zero_status(controller);
 
@@ -783,6 +790,8 @@ void controller_run(
     if (!controller)
         return;
 
+    waveform_view_set_zoom_allowed(controller->waveform, false);
+
     acquisition_worker_set_mode(
         controller->worker,
         ACQUISITION_RUNNING);
@@ -806,6 +815,8 @@ void controller_single(
 {
     if (!controller)
         return;
+
+    waveform_view_set_zoom_allowed(controller->waveform, false);
 
     acquisition_worker_set_mode(
         controller->worker,
