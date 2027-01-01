@@ -625,10 +625,12 @@ static void on_activate(
             GTK_BOX(controls),
             trigger);
     }
-    /* Channel controls. */
+    /* Channel controls for physical inputs reported by the backend. */
+    const acquisition_capabilities_t *caps =
+        controller_get_capabilities(controller);
 
     for (unsigned ch = 0;
-         ch < WAVEFORM_MAX_CHANNELS;
+         ch < (caps ? caps->channel_count : 0);
          ch++) {
 
         GtkWidget *panel =

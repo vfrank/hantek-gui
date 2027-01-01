@@ -48,6 +48,7 @@ typedef struct {
     bool pointer_known;
     double pointer_x;
     double pointer_y;
+    bool trigger_level_enabled;
     unsigned trigger_channel;
     double trigger_level_volts;
 
@@ -194,7 +195,7 @@ static bool trigger_level_hit_test(
 {
     unsigned ch = state->trigger_channel;
 
-    if (ch >= WAVEFORM_MAX_CHANNELS)
+    if (!state->trigger_level_enabled || ch >= WAVEFORM_MAX_CHANNELS)
         return false;
 
     const waveform_channel_display_t *cfg =
@@ -1030,7 +1031,7 @@ static void draw_trigger_level_marker(
 {
     unsigned ch = state->trigger_channel;
 
-    if (ch >= WAVEFORM_MAX_CHANNELS)
+    if (!state->trigger_level_enabled || ch >= WAVEFORM_MAX_CHANNELS)
         return;
 
     const waveform_channel_display_t *cfg =
@@ -1717,6 +1718,7 @@ GtkWidget *waveform_view_new(void)
     waveform_view_state_t *state =
         g_new0(waveform_view_state_t, 1);
 
+    state->trigger_level_enabled = true;
     waveform_data_init(&state->data);
     waveform_math_config_init(&state->math_config);
 
@@ -1908,6 +1910,20 @@ void waveform_view_set_vertical_callback(
 
     state->vertical_callback = callback;
     state->vertical_callback_data = user_data;
+}
+
+void waveform_view_set_trigger_level_enabled(GtkWidget *widget, bool enabled)
+{
+    waveform_view_state_t *state = get_state(widget);
+    if (!state)
+        return;
+
+    state->trigger_level_enabled = enabled;
+    if (!enabled && state->drag_type == DRAG_TRIGGER_LEVEL) {
+        state->drag_type = DRAG_NONE;
+        gtk_widget_set_cursor_from_name(widget, NULL);
+    }
+    gtk_widget_queue_draw(widget);
 }
 
 void waveform_view_set_trigger_level(

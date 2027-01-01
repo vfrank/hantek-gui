@@ -28,13 +28,13 @@ static const acquisition_capabilities_t simulator_capabilities = {
     .seconds_per_div = {simulator_timebase_values,
         sizeof(simulator_timebase_values) / sizeof(simulator_timebase_values[0])},
     .coupling_mask = ACQUISITION_CAP_COUPLING_DC,
-    /* These are accepted simulation configuration choices. They do not
-     * imply that a physical trigger circuit is modeled. */
-    .trigger_slope_mask = ACQUISITION_CAP_SLOPE_RISING |
-                          ACQUISITION_CAP_SLOPE_FALLING,
-    .trigger_sweep_mask = ACQUISITION_CAP_SWEEP_AUTO |
-                          ACQUISITION_CAP_SWEEP_NORMAL,
+    /* The synthetic generator has a reference sample, not an actual
+     * source/level/slope/sweep-dependent trigger. */
+    .trigger_slope_mask = 0,
+    .trigger_sweep_mask = 0,
     .bandwidth_limit = false,
+    .trigger_source_selectable = false,
+    .trigger_level_adjustable = false,
     .adc_bits = 0
 };
 

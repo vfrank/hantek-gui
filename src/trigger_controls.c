@@ -55,6 +55,7 @@ static void on_sweep_changed(
 static GtkWidget *create_selector(
     const char *const labels[],
     unsigned count,
+    unsigned mask,
     unsigned selected,
     GCallback callback,
     gpointer user_data)
@@ -70,6 +71,8 @@ static GtkWidget *create_selector(
     GtkToggleButton *first = NULL;
 
     for (unsigned i = 0; i < count; i++) {
+        if (!(mask & (1u << i)))
+            continue;
 
         GtkWidget *button =
             gtk_toggle_button_new_with_label(
@@ -95,6 +98,7 @@ static GtkWidget *create_selector(
 
         gtk_toggle_button_set_active(
             toggle, i == selected);
+        gtk_widget_set_sensitive(button, (mask & (mask - 1u)) != 0);
 
         g_signal_connect(
             button,
@@ -137,6 +141,12 @@ GtkWidget *trigger_controls_new(
             controller, &config))
         return NULL;
 
+    const acquisition_capabilities_t *caps =
+        controller_get_capabilities(controller);
+    if (!caps || (!caps->trigger_source_selectable &&
+                  !caps->trigger_sweep_mask && !caps->trigger_slope_mask))
+        return NULL;
+
     static const char *const source_labels[] = {
         "CH1", "CH2", "CH3", "CH4"
     };
@@ -177,44 +187,32 @@ GtkWidget *trigger_controls_new(
     gtk_expander_set_child(
         GTK_EXPANDER(expander), box);
 
-    /* Trigger source. */
+    if (caps->trigger_source_selectable) {
+        append_label(box, "Source");
+        unsigned count = caps->channel_count;
+        GtkWidget *source = create_selector(
+            source_labels, count, (1u << count) - 1u, config.source,
+            G_CALLBACK(on_source_changed), controller);
+        gtk_box_append(GTK_BOX(box), source);
+    }
 
-    append_label(box, "Source");
+    if (caps->trigger_sweep_mask) {
+        append_label(box, "Sweep");
+        GtkWidget *sweep = create_selector(
+            sweep_labels, G_N_ELEMENTS(sweep_labels),
+            caps->trigger_sweep_mask, config.sweep,
+            G_CALLBACK(on_sweep_changed), controller);
+        gtk_box_append(GTK_BOX(box), sweep);
+    }
 
-    GtkWidget *source = create_selector(
-        source_labels,
-        G_N_ELEMENTS(source_labels),
-        config.source,
-        G_CALLBACK(on_source_changed),
-        controller);
-
-    gtk_box_append(GTK_BOX(box), source);
-
-    /* Trigger sweep. */
-
-    append_label(box, "Sweep");
-
-    GtkWidget *sweep = create_selector(
-        sweep_labels,
-        G_N_ELEMENTS(sweep_labels),
-        config.sweep,
-        G_CALLBACK(on_sweep_changed),
-        controller);
-
-    gtk_box_append(GTK_BOX(box), sweep);
-
-    /* Trigger slope. */
-
-    append_label(box, "Slope");
-
-    GtkWidget *slope = create_selector(
-        slope_labels,
-        G_N_ELEMENTS(slope_labels),
-        config.slope,
-        G_CALLBACK(on_slope_changed),
-        controller);
-
-    gtk_box_append(GTK_BOX(box), slope);
+    if (caps->trigger_slope_mask) {
+        append_label(box, "Slope");
+        GtkWidget *slope = create_selector(
+            slope_labels, G_N_ELEMENTS(slope_labels),
+            caps->trigger_slope_mask, config.slope,
+            G_CALLBACK(on_slope_changed), controller);
+        gtk_box_append(GTK_BOX(box), slope);
+    }
 
     return frame;
 }

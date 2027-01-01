@@ -36,6 +36,9 @@ void waveform_view_set_vertical_callback(
     waveform_vertical_callback_t callback,
     void *user_data);
 
+/* Hide the vertical marker for sources without an adjustable trigger level. */
+void waveform_view_set_trigger_level_enabled(GtkWidget *widget, bool enabled);
+
 void waveform_view_set_trigger_level(
     GtkWidget *widget,
     unsigned channel,

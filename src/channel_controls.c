@@ -195,7 +195,7 @@ GtkWidget *channel_controls_new(
     const acquisition_capabilities_t *caps =
         controller_get_capabilities(controller);
     size_t index;
-    if (!caps || !acquisition_range_nearest(
+    if (!caps || channel >= caps->channel_count || !acquisition_range_nearest(
             &caps->volts_per_div, cfg->volts_per_div, &index))
         return NULL;
 
@@ -367,32 +367,23 @@ GtkWidget *channel_controls_new(
     gtk_box_append(GTK_BOX(probe_row), zero);
     gtk_box_append(GTK_BOX(box), probe_row);
 
-    /* Bandwidth limit checkbox. */
-
-    GtkWidget *bandwidth_limit =
-       gtk_check_button_new_with_label(
-             "BW Limit");
-
-    gtk_check_button_set_active(
-          GTK_CHECK_BUTTON(bandwidth_limit),
-          controller_get_channel_bandwidth_limit(
-             controller,
-             channel));
-
-    gtk_widget_set_tooltip_text(
-          bandwidth_limit,
-          "Enable analog bandwidth limit");
-
-    /* Bandwidth and voltage-cursor selection share the bottom row. */
+    /* Bandwidth limiting is an optional physical capability. */
     GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    GtkWidget *cursor = gtk_check_button_new_with_label("Cursor");
+    if (caps->bandwidth_limit) {
+        GtkWidget *bandwidth_limit = gtk_check_button_new_with_label("BW Limit");
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(bandwidth_limit),
+            controller_get_channel_bandwidth_limit(controller, channel));
+        gtk_widget_set_tooltip_text(bandwidth_limit, "Enable analog bandwidth limit");
+        gtk_widget_set_hexpand(bandwidth_limit, TRUE);
+        gtk_box_append(GTK_BOX(actions), bandwidth_limit);
+        g_signal_connect(bandwidth_limit, "toggled",
+            G_CALLBACK(on_bandwidth_limit_changed), state);
+    }
 
+    GtkWidget *cursor = gtk_check_button_new_with_label("Cursor");
     gtk_widget_set_tooltip_text(cursor,
         "Use this channel for the voltage cursor pair. "
         "Uncheck to hide voltage cursors.");
-
-    gtk_widget_set_hexpand(bandwidth_limit, TRUE);
-    gtk_box_append(GTK_BOX(actions), bandwidth_limit);
     gtk_box_append(GTK_BOX(actions), cursor);
     gtk_box_append(GTK_BOX(box), actions);
 
@@ -431,12 +422,6 @@ GtkWidget *channel_controls_new(
         "clicked",
         G_CALLBACK(on_zero_clicked),
         state);
-
-    g_signal_connect(
-          bandwidth_limit,
-          "toggled",
-          G_CALLBACK(on_bandwidth_limit_changed),
-          state);
 
     return frame;
 }

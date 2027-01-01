@@ -46,6 +46,13 @@ struct controller {
     guint refresh_timer_id;
 };
 
+static bool channel_available(const controller_t *controller, unsigned channel)
+{
+    return controller && channel < WAVEFORM_MAX_CHANNELS &&
+        (!controller->capabilities ||
+         channel < controller->capabilities->channel_count);
+}
+
 static void update_acquisition_status(
     controller_t *controller)
 {
@@ -281,7 +288,7 @@ void controller_set_time_cursors_enabled(
 void controller_set_voltage_cursors_enabled(
     controller_t *controller, unsigned channel, bool enabled)
 {
-    if (!controller || channel >= WAVEFORM_MAX_CHANNELS ||
+    if (!channel_available(controller, channel) ||
         controller->syncing_cursor_buttons)
         return;
 
@@ -309,7 +316,7 @@ int controller_get_voltage_cursor_channel(const controller_t *controller)
 void controller_bind_voltage_cursor_button(
     controller_t *controller, unsigned channel, GtkCheckButton *button)
 {
-    if (!controller || channel >= WAVEFORM_MAX_CHANNELS)
+    if (!channel_available(controller, channel))
         return;
 
     g_weak_ref_set(&controller->voltage_cursor_buttons[channel], button);
@@ -327,6 +334,10 @@ static void update_trigger_display(
 {
     const acquisition_trigger_config_t *trigger =
         &controller->acquisition_config.trigger;
+
+    waveform_view_set_trigger_level_enabled(
+        controller->waveform,
+        !controller->capabilities || controller->capabilities->trigger_level_adjustable);
 
     waveform_view_set_trigger_level(
         controller->waveform,
@@ -447,6 +458,10 @@ static void update_acquisition_config(
             display->channels[ch].zero_position_div;
     }
 
+    if (controller->capabilities &&
+        !acquisition_capabilities_constrain_config(controller->capabilities, config))
+        return;
+
     if (!acquisition_worker_set_config(
             controller->worker,
             config)) {
@@ -483,12 +498,16 @@ static void apply_initial_settings(
                 &controller->display.channels[ch];
             channel->volts_per_div =
                 select_range(&caps->volts_per_div, channel->volts_per_div);
+            if (ch >= caps->channel_count)
+                channel->visible = false;
         }
     }
 
     controller->time_cursors_enabled = settings->cursors.time_enabled;
     controller->voltage_cursor_channel = settings->cursors.voltage_enabled
         ? (int)settings->cursors.voltage_channel : -1;
+    if (caps && controller->voltage_cursor_channel >= (int)caps->channel_count)
+        controller->voltage_cursor_channel = -1;
 
     for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch)
         controller->acquisition_config.channels[ch].bandwidth_limit =
@@ -500,6 +519,9 @@ static void apply_initial_settings(
         ? ACQUISITION_TRIGGER_FALLING : ACQUISITION_TRIGGER_RISING;
     controller->acquisition_config.trigger.sweep = settings->trigger_normal
         ? ACQUISITION_TRIGGER_NORMAL : ACQUISITION_TRIGGER_AUTO;
+
+    if (caps)
+        acquisition_capabilities_constrain_config(caps, &controller->acquisition_config);
 }
 
 controller_t *controller_create(
@@ -704,8 +726,7 @@ void controller_set_channel_visible(
     unsigned channel,
     bool visible)
 {
-    if (!controller ||
-        channel >= WAVEFORM_MAX_CHANNELS)
+    if (!channel_available(controller, channel))
         return;
 
     controller->display.channels[channel].visible =
@@ -729,8 +750,7 @@ void controller_set_channel_scale(
     unsigned channel,
     double volts_per_div)
 {
-    if (!controller ||
-        channel >= WAVEFORM_MAX_CHANNELS ||
+    if (!channel_available(controller, channel) ||
         !isfinite(volts_per_div) ||
         volts_per_div <= 0.0)
         return;
@@ -752,8 +772,7 @@ bool controller_set_channel_probe_factor(
     unsigned channel,
     unsigned factor)
 {
-    if (!controller ||
-        channel >= WAVEFORM_MAX_CHANNELS ||
+    if (!channel_available(controller, channel) ||
         !waveform_probe_factor_valid(factor))
         return false;
 
@@ -773,8 +792,7 @@ void controller_set_channel_position(
     unsigned channel,
     double position_div)
 {
-    if (!controller ||
-        channel >= WAVEFORM_MAX_CHANNELS ||
+    if (!channel_available(controller, channel) ||
         !isfinite(position_div))
         return;
 
@@ -790,8 +808,10 @@ void controller_set_channel_bandwidth_limit(
     unsigned channel,
     bool enabled)
 {
-    if (!controller ||
-        channel >= WAVEFORM_MAX_CHANNELS)
+    if (!channel_available(controller, channel))
+        return;
+
+    if (controller->capabilities && !controller->capabilities->bandwidth_limit)
         return;
 
     acquisition_channel_config_t *cfg =
@@ -810,8 +830,10 @@ bool controller_get_channel_bandwidth_limit(
     const controller_t *controller,
     unsigned channel)
 {
-    if (!controller ||
-        channel >= WAVEFORM_MAX_CHANNELS)
+    if (!channel_available(controller, channel))
+        return false;
+
+    if (controller->capabilities && !controller->capabilities->bandwidth_limit)
         return false;
 
     return controller->acquisition_config
@@ -901,7 +923,8 @@ void controller_set_trigger_level(
     controller_t *controller,
     double voltage)
 {
-    if (!controller || !isfinite(voltage))
+    if (!controller || !isfinite(voltage) ||
+        (controller->capabilities && !controller->capabilities->trigger_level_adjustable))
         return;
 
     if (controller->acquisition_config.trigger.level_volts
@@ -929,8 +952,10 @@ void controller_set_trigger_source(
     controller_t *controller,
     unsigned channel)
 {
-    if (!controller ||
-        channel >= WAVEFORM_MAX_CHANNELS)
+    if (!channel_available(controller, channel))
+        return;
+
+    if (controller->capabilities && !controller->capabilities->trigger_source_selectable)
         return;
 
     if (controller->acquisition_config.trigger.source
@@ -956,6 +981,10 @@ void controller_set_trigger_slope(
         slope != ACQUISITION_TRIGGER_FALLING)
         return;
 
+    if (controller->capabilities &&
+        !(controller->capabilities->trigger_slope_mask & (1u << slope)))
+        return;
+
     if (controller->acquisition_config.trigger.slope
         == slope)
         return;
@@ -976,6 +1005,10 @@ void controller_set_trigger_sweep(
 
     if (sweep != ACQUISITION_TRIGGER_AUTO &&
         sweep != ACQUISITION_TRIGGER_NORMAL)
+        return;
+
+    if (controller->capabilities &&
+        !(controller->capabilities->trigger_sweep_mask & (1u << sweep)))
         return;
 
     if (controller->acquisition_config.trigger.sweep

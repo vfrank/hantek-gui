@@ -122,9 +122,12 @@ static void test_instances(void)
             CHECK(caps->adc_bits == 0);
             CHECK(!caps->bandwidth_limit);
             CHECK(caps->coupling_mask == ACQUISITION_CAP_COUPLING_DC);
+            CHECK(!caps->trigger_source_selectable && !caps->trigger_level_adjustable);
+            CHECK(caps->trigger_slope_mask == 0 && caps->trigger_sweep_mask == 0);
         } else if (strcmp(backend_id(backend), "hantek") == 0) {
             CHECK(caps->adc_bits == 8);
             CHECK(caps->bandwidth_limit);
+            CHECK(caps->trigger_source_selectable && caps->trigger_level_adjustable);
             CHECK(caps->coupling_mask ==
                   (ACQUISITION_CAP_COUPLING_DC | ACQUISITION_CAP_COUPLING_AC));
             CHECK(caps->trigger_slope_mask ==

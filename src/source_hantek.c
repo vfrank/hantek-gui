@@ -67,6 +67,8 @@ static const acquisition_capabilities_t hantek_capabilities = {
     .trigger_sweep_mask = ACQUISITION_CAP_SWEEP_AUTO |
                           ACQUISITION_CAP_SWEEP_NORMAL,
     .bandwidth_limit = true,
+    .trigger_source_selectable = true,
+    .trigger_level_adjustable = true,
     .adc_bits = 8
 };
 
