@@ -124,7 +124,9 @@ backend_instance_t *backend_instance_create(
     instance->backend = backend;
     instance->source = backend->create();
 
-    if (!acquisition_source_validate(&instance->source)) {
+    if (!acquisition_source_validate(&instance->source) ||
+        !acquisition_capabilities_validate(
+            acquisition_source_get_capabilities(&instance->source))) {
         backend->destroy_context(instance->source.context);
         free(instance);
         return NULL;

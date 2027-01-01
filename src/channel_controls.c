@@ -3,32 +3,15 @@
 
 #include <math.h>
 
-#define VDIV_COUNT 12
-
 typedef struct {
     controller_t *controller;
     unsigned channel;
+    acquisition_range_list_t ranges;
 
     GtkWidget *expander;
     GtkWidget *value_label;
 
 } channel_controls_state_t;
-
-static const double vdiv_values[VDIV_COUNT] = {
-    0.002,
-    0.005,
-    0.010,
-    0.020,
-    0.050,
-    0.100,
-    0.200,
-    0.500,
-    1.0,
-    2.0,
-    5.0,
-    10.0
-};
-
 
 static const unsigned probe_factors[] = {1, 10, 100};
 static const char * const probe_labels[] = {"×1", "×10", "×100", NULL};
@@ -63,28 +46,6 @@ static void update_vdiv_label(channel_controls_state_t *state)
         g_snprintf(label, sizeof(label), "%.4g V/div", volts);
 
     gtk_label_set_text(GTK_LABEL(state->value_label), label);
-}
-
-
-static unsigned find_vdiv_index(double value)
-{
-    unsigned best = 0;
-
-    double error =
-        fabs(value - vdiv_values[0]);
-
-    for (unsigned i = 1; i < VDIV_COUNT; i++) {
-
-        double current_error =
-            fabs(value - vdiv_values[i]);
-
-        if (current_error < error) {
-            error = current_error;
-            best = i;
-        }
-    }
-
-    return best;
 }
 
 
@@ -142,16 +103,16 @@ static void on_vdiv_changed(
     channel_controls_state_t *state =
         user_data;
 
-    unsigned index =
-        (unsigned)gtk_range_get_value(range);
-
-    if (index >= VDIV_COUNT)
+    double selected = round(gtk_range_get_value(range));
+    if (!isfinite(selected) || selected < 0.0 ||
+        selected >= (double)state->ranges.count)
         return;
 
+    size_t index = (size_t)selected;
     controller_set_channel_scale(
         state->controller,
         state->channel,
-        vdiv_values[index]);
+        state->ranges.values[index]);
 
     update_vdiv_label(state);
 }
@@ -231,11 +192,19 @@ GtkWidget *channel_controls_new(
     const waveform_channel_display_t *cfg =
         &display.channels[channel];
 
+    const acquisition_capabilities_t *caps =
+        controller_get_capabilities(controller);
+    size_t index;
+    if (!caps || !acquisition_range_nearest(
+            &caps->volts_per_div, cfg->volts_per_div, &index))
+        return NULL;
+
     channel_controls_state_t *state =
         g_new0(channel_controls_state_t, 1);
 
     state->controller = controller;
     state->channel = channel;
+    state->ranges = caps->volts_per_div;
 
     /* Outer frame. */
 
@@ -330,11 +299,6 @@ GtkWidget *channel_controls_new(
     gtk_expander_set_child(
         GTK_EXPANDER(expander), box);
 
-    /* Initial vertical range index. */
-
-    unsigned index =
-       find_vdiv_index(cfg->volts_per_div);
-
     /* Fixed value label. */
 
     GtkWidget *label_value =
@@ -357,7 +321,7 @@ GtkWidget *channel_controls_new(
        gtk_scale_new_with_range(
              GTK_ORIENTATION_HORIZONTAL,
              0,
-             VDIV_COUNT - 1,
+             state->ranges.count > 1 ? (double)(state->ranges.count - 1) : 1.0,
              1);
 
     gtk_scale_set_digits(
@@ -370,6 +334,7 @@ GtkWidget *channel_controls_new(
           GTK_RANGE(vdiv), index);
 
     gtk_widget_set_hexpand(vdiv, TRUE);
+    gtk_widget_set_sensitive(vdiv, state->ranges.count > 1);
 
     gtk_widget_set_tooltip_text(
           vdiv, "Volts per division");

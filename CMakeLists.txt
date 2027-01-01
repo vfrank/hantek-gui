@@ -82,6 +82,7 @@ endif()
 # target without opening a device or initializing GTK.
 add_library(scope_backends STATIC
     src/backend_registry.c
+    src/acquisition_capabilities.c
     src/acquisition_config.c
     src/waveform_data.c
 )
@@ -161,6 +162,15 @@ target_link_libraries(test_backend_registry PRIVATE scope_backends)
 target_compile_options(test_backend_registry PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME backend_registry COMMAND test_backend_registry)
 add_test(NAME backend_list COMMAND hantek-gui --list-backends)
+
+add_executable(test_acquisition_capabilities
+    tests/test_acquisition_capabilities.c
+    src/acquisition_capabilities.c
+)
+target_include_directories(test_acquisition_capabilities PRIVATE src)
+target_link_libraries(test_acquisition_capabilities PRIVATE m)
+target_compile_options(test_acquisition_capabilities PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME acquisition_capabilities COMMAND test_acquisition_capabilities)
 
 # The worker's independent simulator unit tests remain available even
 # when the application's simulator backend is disabled.

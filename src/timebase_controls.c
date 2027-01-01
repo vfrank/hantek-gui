@@ -2,108 +2,37 @@
 
 #include <math.h>
 
-#define TIMEBASE_COUNT 36
-
 typedef struct {
     controller_t *controller;
     GtkWidget *value_label;
+    acquisition_range_list_t ranges;
 
 } timebase_controls_state_t;
 
 
-static const double timebase_values[TIMEBASE_COUNT] = {
-
-    2e-9,   5e-9,   10e-9,
-    20e-9,  50e-9,  100e-9,
-    200e-9, 500e-9, 1e-6,
-
-    2e-6,   5e-6,   10e-6,
-    20e-6,  50e-6,  100e-6,
-    200e-6, 500e-6, 1e-3,
-
-    2e-3,   5e-3,   10e-3,
-    20e-3,  50e-3,  100e-3,
-    200e-3, 500e-3, 1.0,
-
-    2.0,    5.0,    10.0,
-    20.0,   50.0,   100.0,
-    200.0,  500.0,  1000.0
-};
-
-
-static const char *const timebase_labels[] = {
-
-    "2 ns/div",
-    "5 ns/div",
-    "10 ns/div",
-    "20 ns/div",
-    "50 ns/div",
-    "100 ns/div",
-    "200 ns/div",
-    "500 ns/div",
-
-    "1 us/div",
-    "2 us/div",
-    "5 us/div",
-    "10 us/div",
-    "20 us/div",
-    "50 us/div",
-    "100 us/div",
-    "200 us/div",
-    "500 us/div",
-
-    "1 ms/div",
-    "2 ms/div",
-    "5 ms/div",
-    "10 ms/div",
-    "20 ms/div",
-    "50 ms/div",
-    "100 ms/div",
-    "200 ms/div",
-    "500 ms/div",
-
-    "1 s/div",
-    "2 s/div",
-    "5 s/div",
-    "10 s/div",
-    "20 s/div",
-    "50 s/div",
-    "100 s/div",
-    "200 s/div",
-    "500 s/div",
-    "1000 s/div",
-
-    NULL
-};
-
-
-static unsigned find_timebase_index(double value)
+static void update_timebase_label(timebase_controls_state_t *state,
+                                  double seconds)
 {
-    if (!isfinite(value) || value <= 0.0)
-        return 15;
-
-    unsigned best = 0;
-
-    double error =
-        fabs(log(value / timebase_values[0]));
-
-    for (unsigned i = 1;
-         i < TIMEBASE_COUNT;
-         i++) {
-
-        double current_error =
-            fabs(log(value / timebase_values[i]));
-
-        if (current_error < error) {
-
-            error = current_error;
-            best = i;
-        }
+    const char *unit = "s";
+    double value = seconds;
+    if (seconds < 1e-9) {
+        unit = "ps";
+        value *= 1e12;
+    } else if (seconds < 1e-6) {
+        unit = "ns";
+        value *= 1e9;
+    } else if (seconds < 1e-3) {
+        unit = "us";
+        value *= 1e6;
+    } else if (seconds < 1.0) {
+        unit = "ms";
+        value *= 1e3;
     }
 
-    return best;
+    char text[48];
+    g_snprintf(text, sizeof(text), "%.6g %s/div", value, unit);
+    gtk_label_set_text(GTK_LABEL(state->value_label), text);
 }
-
 
 static void on_timebase_changed(
     GtkRange *range,
@@ -112,19 +41,15 @@ static void on_timebase_changed(
     timebase_controls_state_t *state =
         user_data;
 
-    unsigned index =
-        (unsigned)gtk_range_get_value(range);
-
-    if (index >= TIMEBASE_COUNT)
+    double selected = round(gtk_range_get_value(range));
+    if (!isfinite(selected) || selected < 0.0 ||
+        selected >= (double)state->ranges.count)
         return;
 
-    gtk_label_set_text(
-        GTK_LABEL(state->value_label),
-        timebase_labels[index]);
-
-    controller_set_timebase(
-        state->controller,
-        timebase_values[index]);
+    size_t index = (size_t)selected;
+    double seconds = state->ranges.values[index];
+    controller_set_timebase(state->controller, seconds);
+    update_timebase_label(state, seconds);
 }
 
 static void on_center_clicked(
@@ -154,10 +79,18 @@ GtkWidget *timebase_controls_new(
             controller, &display))
         return NULL;
 
+    const acquisition_capabilities_t *caps =
+        controller_get_capabilities(controller);
+    size_t index;
+    if (!caps || !acquisition_range_nearest(
+            &caps->seconds_per_div, display.seconds_per_div, &index))
+        return NULL;
+
     timebase_controls_state_t *state =
         g_new0(timebase_controls_state_t, 1);
 
     state->controller = controller;
+    state->ranges = caps->seconds_per_div;
 
     /* Outer frame. */
 
@@ -200,16 +133,10 @@ GtkWidget *timebase_controls_new(
         GTK_EXPANDER(expander),
         box);
 
-    /* Initial timebase index. */
-
-    unsigned index =
-       find_timebase_index(
-             display.seconds_per_div);
-
     /* Fixed value label. */
 
     GtkWidget *label =
-       gtk_label_new(timebase_labels[index]);
+       gtk_label_new(NULL);
 
     gtk_widget_set_halign(
           label, GTK_ALIGN_CENTER);
@@ -218,6 +145,7 @@ GtkWidget *timebase_controls_new(
           label, "range-value");
 
     state->value_label = label;
+    update_timebase_label(state, state->ranges.values[index]);
 
     gtk_box_append(GTK_BOX(box), label);
 
@@ -227,7 +155,7 @@ GtkWidget *timebase_controls_new(
        gtk_scale_new_with_range(
              GTK_ORIENTATION_HORIZONTAL,
              0,
-             TIMEBASE_COUNT - 1,
+             state->ranges.count > 1 ? (double)(state->ranges.count - 1) : 1.0,
              1);
 
     gtk_scale_set_digits(
@@ -240,6 +168,7 @@ GtkWidget *timebase_controls_new(
           GTK_RANGE(timebase), index);
 
     gtk_widget_set_hexpand(timebase, TRUE);
+    gtk_widget_set_sensitive(timebase, state->ranges.count > 1);
 
     gtk_widget_set_tooltip_text(
           timebase, "Timebase");

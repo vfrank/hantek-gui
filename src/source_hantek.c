@@ -56,6 +56,20 @@ _Static_assert(
         HANTEK_TIMEBASE_COUNT,
     "Incorrect timebase table");
 
+/* These are the same ranges used by hardware conversion below. */
+static const acquisition_capabilities_t hantek_capabilities = {
+    .channel_count = HANTEK_MAX_CHANNELS,
+    .volts_per_div = {vdiv_values, G_N_ELEMENTS(vdiv_values)},
+    .seconds_per_div = {timebase_values, G_N_ELEMENTS(timebase_values)},
+    .coupling_mask = ACQUISITION_CAP_COUPLING_DC | ACQUISITION_CAP_COUPLING_AC,
+    .trigger_slope_mask = ACQUISITION_CAP_SLOPE_RISING |
+                          ACQUISITION_CAP_SLOPE_FALLING,
+    .trigger_sweep_mask = ACQUISITION_CAP_SWEEP_AUTO |
+                          ACQUISITION_CAP_SWEEP_NORMAL,
+    .bandwidth_limit = true,
+    .adc_bits = 8
+};
+
 static unsigned find_nearest(
     const double *values,
     unsigned count,
@@ -870,7 +884,8 @@ acquisition_source_t source_hantek_get_source(
 
         .ops = &hantek_ops,
 
-        .context = source
+        .context = source,
+        .capabilities = &hantek_capabilities
     };
 }
 

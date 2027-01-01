@@ -7,6 +7,7 @@
 #include "waveform_data.h"
 #include "app_settings.h"
 #include "acquisition_config.h"
+#include "acquisition_capabilities.h"
 #include "acquisition_worker.h"
 
 typedef struct controller controller_t;
@@ -83,6 +84,12 @@ void controller_set_timebase(
 void controller_set_horizontal_position(
     controller_t *controller,
     double position_div);
+
+/* Borrowed immutable metadata, valid for the controller lifetime.
+ * NULL if the source does not advertise capabilities.
+ */
+const acquisition_capabilities_t *controller_get_capabilities(
+    const controller_t *controller);
 
 bool controller_get_display(
     const controller_t *controller,

@@ -179,12 +179,12 @@ static void test_partial_invalid(void)
         "[Hantek.Window]\nwidth=-5\nheight=800\ncontrols-visible=false\n");
     app_settings_t s;
     load(true, &s);
-    CHECK(s.display.seconds_per_div == 500e-6);
+    CHECK(s.display.seconds_per_div == 0.00050000000000001);
     CHECK(s.display.horizontal_position_div == 5);
     CHECK(s.trigger_source == 0 && s.trigger_level_volts == 0 && s.trigger_normal);
     CHECK(!s.display.channels[0].visible && !s.channel_expanded[0]);
     CHECK(s.display.channels[0].probe_factor == 1);
-    CHECK(s.display.channels[0].volts_per_div == .1);
+    CHECK(s.display.channels[0].volts_per_div == .3);
     CHECK(s.display.channels[0].zero_position_div == 0);
     CHECK(!s.bandwidth_limit[0]);
     CHECK(s.cursors.time_enabled && !s.cursors.voltage_enabled);
@@ -193,6 +193,28 @@ static void test_partial_invalid(void)
     CHECK(s.measurements[0] == APP_MEAS_MEAN && s.measurements[1] == APP_MEAS_RISE);
     CHECK(s.window_width == 1024 && s.window_height == 800 && !s.controls_visible);
     puts("test_partial_invalid: PASS");
+}
+
+static void test_backend_independent_ranges(void)
+{
+    app_settings_t before = customized(true), after;
+    before.display.seconds_per_div = 7e-6;
+    before.display.channels[0].volts_per_div = .075;
+    before.display.channels[1].volts_per_div = .3;
+    CHECK(app_settings_validate(&before));
+    save(true, &before);
+    load(true, &after);
+    equal(&before, &after);
+
+    write_text("[File]\nversion=1\n"
+        "[Hantek]\nseconds-per-div=0\n"
+        "[Hantek.Channel1]\nvolts-per-div=-1\n");
+    load(true, &after);
+    app_settings_init(&before, true);
+    CHECK(after.display.seconds_per_div == before.display.seconds_per_div);
+    CHECK(after.display.channels[0].volts_per_div ==
+          before.display.channels[0].volts_per_div);
+    puts("test_backend_independent_ranges: PASS");
 }
 
 static void test_all_disabled(void)
@@ -281,6 +303,7 @@ int main(void)
     test_roundtrip();
     test_profiles();
     test_partial_invalid();
+    test_backend_independent_ranges();
     test_all_disabled();
     test_unknown_keys();
     test_transactional_errors();

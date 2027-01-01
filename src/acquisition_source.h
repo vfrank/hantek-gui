@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "acquisition_config.h"
+#include "acquisition_capabilities.h"
 #include "waveform_data.h"
 
 
@@ -99,6 +100,12 @@ typedef struct {
 
     void *context;
 
+    /* Optional for low-level sources and test doubles. The registry
+     * requires it for user-selectable backends. The descriptor and its
+     * arrays remain immutable and valid for the source context lifetime.
+     */
+    const acquisition_capabilities_t *capabilities;
+
 } acquisition_source_t;
 
 
@@ -112,6 +119,12 @@ static inline bool acquisition_source_validate(
            source->ops->close &&
            source->ops->configure &&
            source->ops->capture;
+}
+
+static inline const acquisition_capabilities_t *
+acquisition_source_get_capabilities(const acquisition_source_t *source)
+{
+    return acquisition_source_validate(source) ? source->capabilities : NULL;
 }
 
 #endif

@@ -48,6 +48,9 @@ typedef struct {
 
 /* Default preferences match the existing controller and UI. */
 void app_settings_init(app_settings_t *settings, bool use_hantek);
+/* Range values must be positive and finite. Membership in a backend's
+ * range table is resolved by the controller, not the settings file.
+ */
 bool app_settings_validate(const app_settings_t *settings);
 
 /* Newly allocated path; caller frees with g_free. Honors XDG_CONFIG_HOME. */

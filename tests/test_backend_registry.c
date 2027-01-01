@@ -80,6 +80,7 @@ static void test_instances(void)
 {
     CHECK(backend_instance_create(NULL) == NULL);
     CHECK(backend_instance_source(NULL) == NULL);
+    CHECK(acquisition_source_get_capabilities(NULL) == NULL);
     backend_instance_destroy(NULL);
 
     for (size_t i = 0; i < backend_count(); ++i) {
@@ -94,11 +95,42 @@ static void test_instances(void)
         CHECK(sa->context != sb->context);
         CHECK(sa->ops == sb->ops);
 
+        const acquisition_capabilities_t *caps =
+            acquisition_source_get_capabilities(sa);
+        CHECK(acquisition_capabilities_validate(caps));
+        CHECK(caps == acquisition_source_get_capabilities(sb));
+        CHECK(caps->channel_count == 4);
+        CHECK(caps->volts_per_div.count == 12);
+        CHECK(caps->volts_per_div.values[0] == 0.002);
+        CHECK(caps->volts_per_div.values[11] == 10.0);
+        CHECK(caps->seconds_per_div.count == 36);
+        CHECK(caps->seconds_per_div.values[0] == 2e-9);
+        CHECK(caps->seconds_per_div.values[35] == 1000.0);
+
+        /* Worker-level mocks and non-registered sources still work
+         * without capability metadata. */
+        acquisition_source_t bare = *sa;
+        bare.capabilities = NULL;
+        CHECK(acquisition_source_validate(&bare));
+        CHECK(acquisition_source_get_capabilities(&bare) == NULL);
+
         /* No device is opened by creating an instance.
          * Calibration is optional, not a requirement of the registry. */
         if (strcmp(backend_id(backend), "simulator") == 0) {
             CHECK(sa->ops->calibrate == NULL);
             CHECK(sa->ops->get_zero_status == NULL);
+            CHECK(caps->adc_bits == 0);
+            CHECK(!caps->bandwidth_limit);
+            CHECK(caps->coupling_mask == ACQUISITION_CAP_COUPLING_DC);
+        } else if (strcmp(backend_id(backend), "hantek") == 0) {
+            CHECK(caps->adc_bits == 8);
+            CHECK(caps->bandwidth_limit);
+            CHECK(caps->coupling_mask ==
+                  (ACQUISITION_CAP_COUPLING_DC | ACQUISITION_CAP_COUPLING_AC));
+            CHECK(caps->trigger_slope_mask ==
+                  (ACQUISITION_CAP_SLOPE_RISING | ACQUISITION_CAP_SLOPE_FALLING));
+            CHECK(caps->trigger_sweep_mask ==
+                  (ACQUISITION_CAP_SWEEP_AUTO | ACQUISITION_CAP_SWEEP_NORMAL));
         }
 
         backend_instance_destroy(a);

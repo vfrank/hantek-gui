@@ -8,20 +8,6 @@
 #define WINDOW_MAX 16384
 #define MAX_TRIGGER_VOLTS 1000.0
 
-/* The hardware and GUI currently support these discrete ranges. Values
- * are normalized to the table when loading, including roundtrip tolerance.
- */
-static const double voltage_ranges[] = {
-    .002, .005, .01, .02, .05, .1, .2, .5, 1, 2, 5, 10
-};
-
-static const double time_ranges[] = {
-    2e-9, 5e-9, 10e-9, 20e-9, 50e-9, 100e-9, 200e-9, 500e-9,
-    1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6, 200e-6, 500e-6,
-    1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
-    1, 2, 5, 10, 20, 50, 100, 200, 500, 1000
-};
-
 static const char * const measurement_names[] = {
     "minimum", "maximum", "vpp", "mean", "rms", "ac-rms",
     "frequency", "period", "positive-width", "negative-width",
@@ -36,28 +22,12 @@ static bool in_range(double value, double low, double high)
     return isfinite(value) && value >= low && value <= high;
 }
 
-static bool normalize_range(double *value, const double *ranges, size_t count)
+/* Range membership is backend-specific. The controller resolves the
+ * stored positive SI value using the active backend before acquisition.
+ */
+static bool valid_range(double value)
 {
-    if (!isfinite(*value) || *value <= 0)
-        return false;
-
-    for (size_t i = 0; i < count; ++i) {
-        if (fabs(*value - ranges[i]) <= ranges[i] * 1e-9) {
-            *value = ranges[i];
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool valid_voltage_range(double value)
-{
-    return normalize_range(&value, voltage_ranges, G_N_ELEMENTS(voltage_ranges));
-}
-
-static bool valid_time_range(double value)
-{
-    return normalize_range(&value, time_ranges, G_N_ELEMENTS(time_ranges));
+    return isfinite(value) && value > 0.0;
 }
 
 void app_settings_init(app_settings_t *settings, bool use_hantek)
@@ -87,7 +57,7 @@ void app_settings_init(app_settings_t *settings, bool use_hantek)
 bool app_settings_validate(const app_settings_t *s)
 {
     const double half = WAVEFORM_CURSOR_VERTICAL_DIVISIONS / 2.0;
-    if (!s || !valid_time_range(s->display.seconds_per_div) ||
+    if (!s || !valid_range(s->display.seconds_per_div) ||
         !in_range(s->display.horizontal_position_div, 0,
             WAVEFORM_CURSOR_HORIZONTAL_DIVISIONS) ||
         s->trigger_source >= WAVEFORM_MAX_CHANNELS ||
@@ -101,7 +71,7 @@ bool app_settings_validate(const app_settings_t *s)
 
     for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch) {
         const waveform_channel_display_t *channel = &s->display.channels[ch];
-        if (!valid_voltage_range(channel->volts_per_div) ||
+        if (!valid_range(channel->volts_per_div) ||
             !in_range(channel->zero_position_div, -half, half) ||
             !waveform_probe_factor_valid(channel->probe_factor) ||
             (s->channel_expanded[ch] && !channel->visible))
@@ -196,11 +166,11 @@ static double get_double(GKeyFile *file, const char *group, const char *key,
 }
 
 static double get_range(GKeyFile *file, const char *group, const char *key,
-    double fallback, const double *ranges, size_t count)
+    double fallback)
 {
     GError *error = NULL;
     double value = g_key_file_get_double(file, group, key, &error);
-    bool valid = !error && normalize_range(&value, ranges, count);
+    bool valid = !error && valid_range(value);
     g_clear_error(&error);
     return valid ? value : fallback;
 }
@@ -234,7 +204,7 @@ static void read_profile(GKeyFile *f, bool use_hantek, app_settings_t *s)
     const double half = WAVEFORM_CURSOR_VERTICAL_DIVISIONS / 2.0;
 
     s->display.seconds_per_div = get_range(f, root, "seconds-per-div",
-        s->display.seconds_per_div, time_ranges, G_N_ELEMENTS(time_ranges));
+        s->display.seconds_per_div);
     s->display.horizontal_position_div = get_double(f, root, "horizontal-position",
         s->display.horizontal_position_div, 0, WAVEFORM_CURSOR_HORIZONTAL_DIVISIONS);
     s->trigger_source = (unsigned)get_int(f, root, "trigger-source",
@@ -249,7 +219,7 @@ static void read_profile(GKeyFile *f, bool use_hantek, app_settings_t *s)
         g_snprintf(group, sizeof(group), "%s.Channel%u", root, ch + 1);
         c->visible = get_bool(f, group, "enabled", c->visible);
         c->volts_per_div = get_range(f, group, "volts-per-div",
-            c->volts_per_div, voltage_ranges, G_N_ELEMENTS(voltage_ranges));
+            c->volts_per_div);
         c->zero_position_div = get_double(f, group, "zero-position",
             c->zero_position_div, -half, half);
         unsigned factor = (unsigned)get_int(f, group, "probe",

@@ -35,6 +35,7 @@ struct controller {
     waveform_mailbox_t mailbox;
 
     acquisition_worker_t *worker;
+    const acquisition_capabilities_t *capabilities;
 
     waveform_data_t receive_frame;
 
@@ -455,10 +456,36 @@ static void update_acquisition_config(
     }
 }
 
+/* Hardware-facing scales must agree with the selected backend table.
+ * Low-level sources without metadata can retain arbitrary valid scales.
+ */
+static double select_range(
+    const acquisition_range_list_t *ranges, double requested)
+{
+    size_t index;
+    if (acquisition_range_nearest(ranges, requested, &index))
+        return ranges->values[index];
+    return requested;
+}
+
 static void apply_initial_settings(
     controller_t *controller, const app_settings_t *settings)
 {
     controller->display = settings->display;
+
+    const acquisition_capabilities_t *caps = controller->capabilities;
+    if (caps) {
+        controller->display.seconds_per_div =
+            select_range(&caps->seconds_per_div,
+                         controller->display.seconds_per_div);
+        for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch) {
+            waveform_channel_display_t *channel =
+                &controller->display.channels[ch];
+            channel->volts_per_div =
+                select_range(&caps->volts_per_div, channel->volts_per_div);
+        }
+    }
+
     controller->time_cursors_enabled = settings->cursors.time_enabled;
     controller->voltage_cursor_channel = settings->cursors.voltage_enabled
         ? (int)settings->cursors.voltage_channel : -1;
@@ -484,6 +511,11 @@ controller_t *controller_create(
         !app_settings_validate(settings))
         return NULL;
 
+    const acquisition_capabilities_t *capabilities =
+        acquisition_source_get_capabilities(source);
+    if (capabilities && !acquisition_capabilities_validate(capabilities))
+        return NULL;
+
     controller_t *controller =
         g_try_new0(controller_t, 1);
 
@@ -492,6 +524,7 @@ controller_t *controller_create(
 
     controller->waveform =
         g_object_ref(waveform);
+    controller->capabilities = capabilities;
 
     for (unsigned ch = 0; ch < WAVEFORM_MAX_CHANNELS; ++ch)
         g_weak_ref_init(&controller->voltage_cursor_buttons[ch], NULL);
@@ -560,6 +593,12 @@ failed:
     g_free(controller);
 
     return NULL;
+}
+
+const acquisition_capabilities_t *controller_get_capabilities(
+    const controller_t *controller)
+{
+    return controller ? controller->capabilities : NULL;
 }
 
 bool controller_get_display(
@@ -696,6 +735,10 @@ void controller_set_channel_scale(
         volts_per_div <= 0.0)
         return;
 
+    if (controller->capabilities)
+        volts_per_div = select_range(
+            &controller->capabilities->volts_per_div, volts_per_div);
+
     controller->display.channels[channel].volts_per_div =
         volts_per_div;
 
@@ -784,6 +827,10 @@ void controller_set_timebase(
         !isfinite(seconds_per_div) ||
         seconds_per_div <= 0.0)
         return;
+
+    if (controller->capabilities)
+        seconds_per_div = select_range(
+            &controller->capabilities->seconds_per_div, seconds_per_div);
 
     controller->display.seconds_per_div =
         seconds_per_div;
