@@ -100,19 +100,13 @@ const backend_preferences_t *backend_preferences(
 }
 
 backend_selection_result_t backend_select(
-    const char *requested_id, bool legacy_hantek,
+    const char *requested_id,
     const backend_descriptor_t **selected)
 {
     if (!selected)
         return BACKEND_SELECTION_UNAVAILABLE;
 
     *selected = NULL;
-
-    if (legacy_hantek) {
-        if (requested_id && strcmp(requested_id, "hantek") != 0)
-            return BACKEND_SELECTION_CONFLICT;
-        requested_id = "hantek";
-    }
 
     *selected = requested_id ? backend_find(requested_id) : backend_at(0);
     return *selected ? BACKEND_SELECTION_OK : BACKEND_SELECTION_UNAVAILABLE;

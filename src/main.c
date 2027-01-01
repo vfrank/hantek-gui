@@ -319,16 +319,11 @@ static gint on_handle_local_options(
     gchar *requested = NULL;
     g_variant_dict_lookup(options, "backend", "s", &requested);
 
-    bool legacy_hantek = g_variant_dict_contains(options, "hantek");
-    backend_selection_result_t result =
-        backend_select(requested, legacy_hantek, selected);
+    backend_selection_result_t result = backend_select(requested, selected);
 
-    if (result == BACKEND_SELECTION_CONFLICT) {
-        g_printerr("--hantek conflicts with --backend=%s\n", requested);
-    } else if (result != BACKEND_SELECTION_OK) {
+    if (result != BACKEND_SELECTION_OK) {
         g_printerr("Backend '%s' is not available in this build. "
                    "Use --list-backends.\n",
-                   legacy_hantek ? "hantek" :
                    requested ? requested : "(default)");
     }
 
@@ -384,11 +379,12 @@ static void on_activate(
         preferences->enabled_channel_mask);
 
     GError *error = NULL;
-    session->save_allowed = app_settings_load(
+    session->save_allowed = app_settings_migrate_legacy(&error) &&
+        app_settings_load(
         session->path, session->settings_profile, &session->settings,
         &session->settings, &error);
     if (!session->save_allowed) {
-        g_warning("Cannot load settings: %s; using defaults (saving disabled)",
+        g_warning("Cannot migrate or load settings: %s; using defaults (saving disabled)",
                   error ? error->message : "unknown error");
         g_clear_error(&error);
     }
@@ -709,7 +705,7 @@ int main(int argc, char **argv)
 
     GtkApplication *app =
         gtk_application_new(
-            "org.hantek.oscilloscope",
+            "org.scopegui.Oscilloscope",
             G_APPLICATION_NON_UNIQUE);
 
     g_application_add_main_option(
@@ -728,15 +724,6 @@ int main(int argc, char **argv)
         G_OPTION_FLAG_NONE,
         G_OPTION_ARG_NONE,
         "List compiled-in acquisition backends and exit",
-        NULL);
-
-    g_application_add_main_option(
-        G_APPLICATION(app),
-        "hantek",
-        '\0',
-        G_OPTION_FLAG_NONE,
-        G_OPTION_ARG_NONE,
-        "Alias for --backend=hantek",
         NULL);
 
     g_signal_connect(

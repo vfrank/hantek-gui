@@ -1,4 +1,5 @@
 #include "app_settings.h"
+#include "app_storage.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -106,7 +107,7 @@ static void test_defaults(void)
     load(false, &loaded);
     equal(&simulator, &loaded);
     char *default_path = app_settings_default_path();
-    char *expected = g_build_filename(g_get_user_config_dir(), "hantek-gui",
+    char *expected = g_build_filename(g_get_user_config_dir(), "scope-gui",
         "settings.ini", NULL);
     CHECK(!strcmp(default_path, expected));
     g_free(default_path);
@@ -379,11 +380,71 @@ static void test_invalid_profiles(void)
     puts("test_invalid_profiles: PASS");
 }
 
+static void test_legacy_migration(void)
+{
+    const char *contents = "[File]\nversion=1\n"
+        "[Hantek.Window]\nwidth=1200\n"
+        "[Simulator.Window]\nwidth=800\n"
+        "[Unknown]\nvalue=keep\n";
+    char *old_dir = g_build_filename(directory, "hantek-gui", NULL);
+    char *legacy = g_build_filename(old_dir, "settings.ini", NULL);
+    char *destination = app_settings_default_path();
+    char *new_dir = g_path_get_dirname(destination);
+
+    /* Missing old and new paths must not create anything. */
+    CHECK(app_settings_migrate_legacy(NULL));
+    char *readback = NULL;
+    CHECK(!g_file_get_contents(destination, &readback, NULL, NULL));
+    CHECK(g_mkdir_with_parents(old_dir, 0700) == 0);
+    CHECK(g_file_set_contents(legacy, contents, -1, NULL));
+
+    CHECK(app_settings_migrate_legacy(NULL));
+    CHECK(g_file_get_contents(destination, &readback, NULL, NULL));
+    CHECK(!strcmp(contents, readback));
+    g_free(readback);
+
+    app_settings_t defaults, loaded;
+    defaults_init(&defaults, true);
+    CHECK(app_settings_load(destination, "Hantek", &defaults, &loaded, NULL));
+    CHECK(loaded.window_width == 1200);
+    defaults_init(&defaults, false);
+    CHECK(app_settings_load(destination, "Simulator", &defaults, &loaded, NULL));
+    CHECK(loaded.window_width == 800);
+    loaded.window_width = 900;
+    CHECK(app_settings_save(destination, "Simulator", &loaded, NULL));
+    CHECK(app_settings_migrate_legacy(NULL));
+    CHECK(app_settings_load(destination, "Simulator", &defaults, &loaded, NULL));
+    CHECK(loaded.window_width == 900);
+
+    /* Original must remain unchanged, including both profiles. */
+    CHECK(g_file_get_contents(legacy, &readback, NULL, NULL));
+    CHECK(!strcmp(contents, readback));
+    g_free(readback);
+
+    CHECK(unlink(destination) == 0);
+    /* Invalid legacy inputs fail without creating a destination. */
+    GError *error = NULL;
+    CHECK(!app_storage_migrate_file(old_dir, destination, &error));
+    CHECK(error);
+    g_clear_error(&error);
+    CHECK(!g_file_get_contents(destination, &readback, NULL, NULL));
+
+    CHECK(unlink(legacy) == 0);
+    CHECK(rmdir(old_dir) == 0);
+    CHECK(rmdir(new_dir) == 0);
+    g_free(old_dir);
+    g_free(legacy);
+    g_free(destination);
+    g_free(new_dir);
+    puts("test_legacy_migration: PASS");
+}
+
 int main(void)
 {
     GError *error = NULL;
-    directory = g_dir_make_tmp("hantek-settings-XXXXXX", &error);
+    directory = g_dir_make_tmp("scope-settings-XXXXXX", &error);
     CHECK(directory && !error);
+    CHECK(g_setenv("XDG_CONFIG_HOME", directory, TRUE));
     char *parent = g_build_filename(directory, "nested", NULL);
     path = g_build_filename(parent, "settings.ini", NULL);
     test_defaults();
@@ -397,6 +458,7 @@ int main(void)
     test_validation();
     test_named_profiles();
     test_invalid_profiles();
+    test_legacy_migration();
     CHECK(unlink(path) == 0);
     CHECK(rmdir(parent) == 0);
     CHECK(rmdir(directory) == 0);

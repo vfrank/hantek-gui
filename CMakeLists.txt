@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(hantek_gui VERSION 0.1.0 LANGUAGES C)
+project(scope_gui VERSION 0.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -21,14 +21,7 @@ pkg_check_modules(CAIRO REQUIRED
 
 option(SCOPE_BACKEND_SIMULATOR "Enable simulator backend" ON)
 
-# Honor the previous option as the initial default when upgrading a build.
-# Once set, SCOPE_BACKEND_HANTEK takes precedence.
-set(_hantek_default ON)
-if(DEFINED HANTEK_GUI_WITH_HANTEK)
-    set(_hantek_default "${HANTEK_GUI_WITH_HANTEK}")
-endif()
-option(SCOPE_BACKEND_HANTEK "Enable Hantek USB backend" ${_hantek_default})
-unset(_hantek_default)
+option(SCOPE_BACKEND_HANTEK "Enable Hantek USB backend" ON)
 
 if(NOT SCOPE_BACKEND_SIMULATOR AND NOT SCOPE_BACKEND_HANTEK)
     message(FATAL_ERROR "Enable at least one acquisition backend")
@@ -82,6 +75,7 @@ endif()
 # target without opening a device or initializing GTK.
 add_library(scope_backends STATIC
     src/backend_registry.c
+    src/app_storage.c
     src/acquisition_capabilities.c
     src/acquisition_config.c
     src/waveform_data.c
@@ -106,7 +100,7 @@ if(SCOPE_BACKEND_HANTEK)
     target_link_libraries(scope_backends PRIVATE hantek)
 endif()
 
-add_executable(hantek-gui
+add_executable(scope-gui
     src/main.c
     src/controller.c
     src/channel_controls.c
@@ -139,7 +133,7 @@ add_executable(hantek-gui
 )
 
 target_link_libraries(
-    hantek-gui PRIVATE
+    scope-gui PRIVATE
 
     PkgConfig::GTK4
     PkgConfig::CAIRO
@@ -149,7 +143,7 @@ target_link_libraries(
     m
 )
 
-target_compile_options(hantek-gui PRIVATE
+target_compile_options(scope-gui PRIVATE
     -Wall
     -Wextra
     -Wpedantic
@@ -161,7 +155,7 @@ add_executable(test_backend_registry tests/test_backend_registry.c)
 target_link_libraries(test_backend_registry PRIVATE scope_backends)
 target_compile_options(test_backend_registry PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME backend_registry COMMAND test_backend_registry)
-add_test(NAME backend_list COMMAND hantek-gui --list-backends)
+add_test(NAME backend_list COMMAND scope-gui --list-backends)
 
 add_executable(test_acquisition_capabilities
     tests/test_acquisition_capabilities.c
@@ -352,6 +346,7 @@ add_test(NAME waveform_zoom COMMAND test_waveform_zoom)
 add_executable(test_app_settings
     tests/test_app_settings.c
     src/app_settings.c
+    src/app_storage.c
     src/waveform_cursors.c
     src/waveform_data.c
 )

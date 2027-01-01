@@ -57,6 +57,9 @@ bool app_settings_validate(const app_settings_t *settings);
 /* Newly allocated path; caller frees with g_free. Honors XDG_CONFIG_HOME. */
 char *app_settings_default_path(void);
 
+/* Import the old configuration once, keeping the original intact. */
+bool app_settings_migrate_legacy(GError **error);
+
 /* Profile names are 1..32 ASCII letters, digits, underscores or hyphens;
  * "File" is reserved. Missing file/profile or invalid individual keys use
  * the supplied defaults. Defaults must be valid; may alias settings.

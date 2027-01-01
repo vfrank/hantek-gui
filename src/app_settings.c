@@ -1,4 +1,5 @@
 #include "app_settings.h"
+#include "app_storage.h"
 
 #include <errno.h>
 #include <math.h>
@@ -97,8 +98,19 @@ bool app_settings_validate(const app_settings_t *s)
 
 char *app_settings_default_path(void)
 {
-    return g_build_filename(g_get_user_config_dir(), "hantek-gui",
+    return g_build_filename(g_get_user_config_dir(), SCOPE_APP_DIRECTORY,
         "settings.ini", NULL);
+}
+
+bool app_settings_migrate_legacy(GError **error)
+{
+    char *legacy = g_build_filename(g_get_user_config_dir(),
+        SCOPE_LEGACY_DIRECTORY, "settings.ini", NULL);
+    char *destination = app_settings_default_path();
+    bool ok = app_storage_migrate_file(legacy, destination, error);
+    g_free(destination);
+    g_free(legacy);
+    return ok;
 }
 
 static bool invalid(GError **error, const char *message)

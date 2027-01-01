@@ -55,39 +55,30 @@ static void test_registry(void)
 static void test_selection(void)
 {
     const backend_descriptor_t *selected = NULL;
-    CHECK(backend_select(NULL, false, &selected) == BACKEND_SELECTION_OK);
+    CHECK(backend_select(NULL, &selected) == BACKEND_SELECTION_OK);
     CHECK(selected == backend_at(0));
     CHECK(strcmp(backend_id(selected),
           SCOPE_BACKEND_SIMULATOR ? "simulator" : "hantek") == 0);
 
-    CHECK(backend_select("unknown", false, &selected) ==
+    CHECK(backend_select("unknown", &selected) ==
           BACKEND_SELECTION_UNAVAILABLE);
     CHECK(selected == NULL);
-    CHECK(backend_select("simulator", true, &selected) ==
-          BACKEND_SELECTION_CONFLICT);
-    CHECK(selected == NULL);
-
     for (size_t i = 0; i < backend_count(); ++i) {
-        CHECK(backend_select(backend_id(backend_at(i)), false, &selected)
+        CHECK(backend_select(backend_id(backend_at(i)), &selected)
               == BACKEND_SELECTION_OK);
         CHECK(selected == backend_at(i));
     }
-    CHECK(backend_select("simulator", false, &selected) ==
+    CHECK(backend_select("simulator", &selected) ==
           (SCOPE_BACKEND_SIMULATOR ? BACKEND_SELECTION_OK :
                                     BACKEND_SELECTION_UNAVAILABLE));
     CHECK(selected == backend_find("simulator"));
-    CHECK(backend_select("hantek", false, &selected) ==
+    CHECK(backend_select("hantek", &selected) ==
           (SCOPE_BACKEND_HANTEK ? BACKEND_SELECTION_OK :
                                  BACKEND_SELECTION_UNAVAILABLE));
     CHECK(selected == backend_find("hantek"));
-    CHECK(backend_select(NULL, true, &selected) ==
-          (SCOPE_BACKEND_HANTEK ? BACKEND_SELECTION_OK :
-                                 BACKEND_SELECTION_UNAVAILABLE));
-    CHECK(selected == backend_find("hantek"));
-    CHECK(backend_select("hantek", true, &selected) ==
-          (SCOPE_BACKEND_HANTEK ? BACKEND_SELECTION_OK :
-                                 BACKEND_SELECTION_UNAVAILABLE));
-    CHECK(selected == backend_find("hantek"));
+    CHECK(backend_select("", &selected) == BACKEND_SELECTION_UNAVAILABLE);
+    CHECK(selected == NULL);
+    CHECK(backend_select(NULL, NULL) == BACKEND_SELECTION_UNAVAILABLE);
     puts("test_selection: PASS");
 }
 

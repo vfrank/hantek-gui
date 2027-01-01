@@ -30,15 +30,12 @@ const char *backend_label(const backend_descriptor_t *backend);
 
 typedef enum {
     BACKEND_SELECTION_OK = 0,
-    BACKEND_SELECTION_UNAVAILABLE,
-    BACKEND_SELECTION_CONFLICT
+    BACKEND_SELECTION_UNAVAILABLE
 } backend_selection_result_t;
 
-/* NULL requested_id chooses the default (simulator when available).
- * legacy_hantek implements the old --hantek command line option.
- */
+/* NULL requested_id chooses the default (simulator when available). */
 backend_selection_result_t backend_select(
-    const char *requested_id, bool legacy_hantek,
+    const char *requested_id,
     const backend_descriptor_t **selected);
 
 /* Instantiation allocates and initializes a context; it never opens hardware.

@@ -1,4 +1,5 @@
 #include "source_hantek.h"
+#include "app_storage.h"
 
 #include <errno.h>
 #include <math.h>
@@ -153,7 +154,7 @@ static int translate_error(int error)
  * alphanumeric form accepted by libhantek's calibration CSV.
  */
 static gchar *runtime_zero_path(
-    const hantek_device_info_t *info)
+    const hantek_device_info_t *info, bool legacy)
 {
     if (!info->serial[0] ||
         !memchr(info->serial, '\0', sizeof(info->serial)))
@@ -165,13 +166,14 @@ static gchar *runtime_zero_path(
             return NULL;
     }
 
-    return g_build_filename(
-        g_get_user_data_dir(),
-        "hantek-gui",
-        "calibration",
-        info->serial,
-        "runtime_zero.csv",
-        NULL);
+    if (legacy)
+        return g_build_filename(g_get_user_data_dir(),
+            SCOPE_LEGACY_DIRECTORY, "calibration",
+            info->serial, "runtime_zero.csv", NULL);
+
+    return g_build_filename(g_get_user_data_dir(),
+        SCOPE_APP_DIRECTORY, "calibration", "hantek",
+        info->serial, "runtime_zero.csv", NULL);
 }
 
 
@@ -187,13 +189,24 @@ static void load_runtime_zero(
     source_hantek_t *source,
     const hantek_device_info_t *info)
 {
-    gchar *path = runtime_zero_path(info);
+    gchar *path = runtime_zero_path(info, false);
 
     if (!path) {
 
         g_warning("Cannot load runtime zero calibration: invalid device serial");
         return;
     }
+
+    gchar *legacy = runtime_zero_path(info, true);
+    GError *error = NULL;
+    if (!app_storage_migrate_file(legacy, path, &error)) {
+        g_warning("Cannot migrate runtime zero calibration: %s",
+            error ? error->message : "unknown error");
+        g_clear_error(&error);
+        g_free(legacy);
+        goto done;
+    }
+    g_free(legacy);
 
     GStatBuf st;
 
@@ -713,7 +726,7 @@ static int source_calibrate(
         return outcome;
     }
 
-    gchar *path = runtime_zero_path(&info);
+    gchar *path = runtime_zero_path(&info, false);
 
     if (!path) {
 
