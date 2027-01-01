@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.backend }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            backend: simulator-only
+            simulator: "ON"
+            hantek: "OFF"
+          - os: ubuntu-22.04
+            backend: hantek-only
+            simulator: "OFF"
+            hantek: "ON"
+          - os: ubuntu-22.04
+            backend: both
+            simulator: "ON"
+            hantek: "ON"
+          - os: ubuntu-24.04
+            backend: both
+            simulator: "ON"
+            hantek: "ON"
+
+    steps:
+      - name: Check out GUI
+        uses: actions/checkout@v7.0.1
+        with:
+          path: scope-gui
+          persist-credentials: false
+
+      - name: Install common dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential cmake pkg-config libgtk-4-dev libcairo2-dev libglib2.0-dev
+
+      - name: Install Hantek dependencies
+        if: matrix.hantek == 'ON'
+        run: sudo apt-get install --no-install-recommends -y libusb-1.0-0-dev
+
+      # Public companion repos need no extra credentials. For a private
+      # companion repo a read-only token can be supplied as a repository secret.
+      # Override the repository and ref through Actions variables if desired.
+      - name: Check out libhantek
+        if: matrix.hantek == 'ON'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ vars.LIBHANTEK_REPOSITORY || format('{0}/libhantek', github.repository_owner) }}
+          ref: ${{ vars.LIBHANTEK_REF }}
+          token: ${{ secrets.LIBHANTEK_READ_TOKEN || github.token }}
+          path: libhantek
+          persist-credentials: false
+
+      - name: Build and install libhantek
+        if: matrix.hantek == 'ON'
+        run: |
+          git -C libhantek rev-parse HEAD
+          cmake -S libhantek -B "$RUNNER_TEMP/libhantek-build" -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "$RUNNER_TEMP/libhantek-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/libhantek-build" \
+            --prefix "$RUNNER_TEMP/libhantek-install"
+
+      - name: Configure GUI
+        env:
+          SIMULATOR: ${{ matrix.simulator }}
+          HANTEK: ${{ matrix.hantek }}
+        working-directory: scope-gui
+        run: |
+          if [[ "$HANTEK" == "ON" ]]; then
+            dependency=(-DCMAKE_PREFIX_PATH="$RUNNER_TEMP/libhantek-install")
+          else
+            # Verify that simulator-only mode does not try to find libhantek.
+            dependency=(-DCMAKE_DISABLE_FIND_PACKAGE_libhantek=TRUE)
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug \
+            -DSCOPE_BACKEND_SIMULATOR="$SIMULATOR" \
+            -DSCOPE_BACKEND_HANTEK="$HANTEK" \
+            "${dependency[@]}"
+
+      - name: Build GUI and tests
+        working-directory: scope-gui
+        run: cmake --build build --parallel 2
+
+      - name: Test GUI
+        working-directory: scope-gui
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: Check compiled-in backends
+        working-directory: scope-gui
+        env:
+          SIMULATOR: ${{ matrix.simulator }}
+          HANTEK: ${{ matrix.hantek }}
+        run: |
+          output=$(./build/scope-gui --list-backends)
+          printf '%s\n' "$output"
+          expected=0
+          if [[ "$SIMULATOR" == "ON" ]]; then
+            grep -q '^simulator - ' <<< "$output"
+            expected=$((expected + 1))
+          else
+            if grep -q '^simulator - ' <<< "$output"; then exit 1; fi
+          fi
+          if [[ "$HANTEK" == "ON" ]]; then
+            grep -q '^hantek - ' <<< "$output"
+            expected=$((expected + 1))
+          else
+            if grep -q '^hantek - ' <<< "$output"; then exit 1; fi
+          fi
+          test "$(grep -c ' - ' <<< "$output")" -eq "$expected"
